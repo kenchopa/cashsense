@@ -1,0 +1,234 @@
+/**
+ * Typed wrappers around `@tauri-apps/api/core#invoke` for every Cashsense
+ * Tauri command. The frontend should NEVER call `invoke` directly.
+ *
+ * Conventions:
+ *   * Each wrapper translates its Rust command name (snake_case) to a
+ *     namespaced TS function (camelCase).
+ *   * Wrappers throw `RpcError` instances on rejection — never raw
+ *     unknown errors.
+ *   * No `any`, no `unknown` leakage in public signatures.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+
+import type {
+  AiInsight,
+  Attachment,
+  AttachmentBytes,
+  Category,
+  CategoryBucket,
+  CategoryPatchInput,
+  DaySummary,
+  HealthInfo,
+  InsightPeriodInput,
+  MonthSummary,
+  NewAttachmentInput,
+  NewCategoryInput,
+  NewRecurringScheduleInput,
+  NewTransactionInput,
+  Period,
+  PickedFileBytes,
+  RecurringSchedule,
+  RecurringSchedulePatchInput,
+  Settings,
+  SettingsPatch,
+  StructuredIncomeDoc,
+  StructuredReceipt,
+  Transaction,
+  TransactionFilter,
+  TransactionPatchInput,
+  UpcomingRecurring,
+  YearSummary,
+} from "./db-types";
+import { toRpcError } from "./rpc-error";
+
+/**
+ * `invoke` shim that normalises rejections into `RpcError`s. Every
+ * wrapper goes through this — the frontend never sees a raw Tauri
+ * rejection value.
+ */
+async function call<TResult>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<TResult> {
+  try {
+    return (await invoke(command, args)) as TResult;
+  } catch (err) {
+    throw toRpcError(err);
+  }
+}
+
+// ---------- Health ----------
+
+export const health = {
+  check: (): Promise<HealthInfo> => call<HealthInfo>("health_check"),
+};
+
+// ---------- Transactions ----------
+
+export const tx = {
+  list: (filter?: TransactionFilter): Promise<Transaction[]> =>
+    call<Transaction[]>("tx_list", { filter: filter ?? null }),
+
+  get: (id: string): Promise<Transaction> => call<Transaction>("tx_get", { id }),
+
+  create: (input: NewTransactionInput): Promise<Transaction> =>
+    call<Transaction>("tx_create", { input }),
+
+  update: (id: string, patch: TransactionPatchInput): Promise<Transaction> =>
+    call<Transaction>("tx_update", { id, patch }),
+
+  delete: (id: string): Promise<void> => call<void>("tx_delete", { id }),
+
+  search: (filter: TransactionFilter): Promise<Transaction[]> =>
+    call<Transaction[]>("tx_search", { filter }),
+
+  summaryDay: (date: string): Promise<DaySummary> =>
+    call<DaySummary>("summary_day", { date }),
+
+  summaryMonth: (year: number, month: number): Promise<MonthSummary> =>
+    call<MonthSummary>("summary_month", { year, month }),
+
+  summaryYear: (year: number): Promise<YearSummary> =>
+    call<YearSummary>("summary_year", { year }),
+
+  recent: (limit?: number): Promise<Transaction[]> =>
+    call<Transaction[]>("recent_transactions", { limit: limit ?? null }),
+
+  categoryBreakdown: (period: Period): Promise<CategoryBucket[]> =>
+    call<CategoryBucket[]>("category_breakdown", { period }),
+};
+
+// ---------- Categories ----------
+
+export const categories = {
+  list: (): Promise<Category[]> => call<Category[]>("category_list"),
+
+  create: (input: NewCategoryInput): Promise<Category> =>
+    call<Category>("category_create", { input }),
+
+  update: (id: string, patch: CategoryPatchInput): Promise<Category> =>
+    call<Category>("category_update", { id, patch }),
+
+  delete: (id: string): Promise<void> => call<void>("category_delete", { id }),
+
+  reassignAndDelete: (fromId: string, toId: string): Promise<number> =>
+    call<number>("category_reassign_and_delete", { fromId, toId }),
+};
+
+// ---------- Attachments ----------
+
+export const attachments = {
+  save: (input: NewAttachmentInput): Promise<Attachment> =>
+    call<Attachment>("attachment_save", { input }),
+
+  get: (id: string): Promise<AttachmentBytes> =>
+    call<AttachmentBytes>("attachment_get", { id }),
+
+  list: (): Promise<Attachment[]> => call<Attachment[]>("attachment_list"),
+
+  /**
+   * Read the bytes of a user-picked file (path obtained from
+   * `@tauri-apps/plugin-dialog#open`). The Rust side enforces the same
+   * 10 MiB cap + extension allowlist as `attachment_save`, and refuses
+   * to read paths under the app data dir so this command cannot be used
+   * to ex-filtrate the secrets file. See `attachments::read_picked_file`.
+   */
+  readPickedFile: (path: string): Promise<PickedFileBytes> =>
+    call<PickedFileBytes>("read_picked_file", { path }),
+};
+
+// ---------- Insights ----------
+
+export const insights = {
+  generate: (period: InsightPeriodInput): Promise<AiInsight> =>
+    call<AiInsight>("insight_generate", { period }),
+
+  getCached: (period: InsightPeriodInput): Promise<AiInsight | null> =>
+    call<AiInsight | null>("insight_get_cached", { period }),
+};
+
+// ---------- AI ----------
+
+export const ai = {
+  /**
+   * Store an AI provider API key. Mirrors `scan.setApiKey`: the key
+   * is written to a chmod-0600 secrets file and is NEVER returned to
+   * the frontend. There is no getter on purpose. Used by the AI
+   * section of <SettingsScreen />.
+   */
+  setApiKey: (provider: string, apiKey: string): Promise<void> =>
+    call<void>("ai_set_api_key", { provider, apiKey }),
+};
+
+// ---------- Settings ----------
+
+export const settings = {
+  get: (): Promise<Settings> => call<Settings>("settings_get"),
+
+  set: (patch: SettingsPatch): Promise<Settings> =>
+    call<Settings>("settings_set", { patch }),
+};
+
+// ---------- Recurring ----------
+
+export const recurring = {
+  listActive: (): Promise<RecurringSchedule[]> =>
+    call<RecurringSchedule[]>("recurring_list_active"),
+
+  upcoming: (windowDays?: number): Promise<UpcomingRecurring[]> =>
+    call<UpcomingRecurring[]>("recurring_upcoming", {
+      windowDays: windowDays ?? null,
+    }),
+
+  advance: (id: string, nextDueDate: string): Promise<void> =>
+    call<void>("recurring_advance", { id, nextDueDate }),
+
+  create: (input: NewRecurringScheduleInput): Promise<RecurringSchedule> =>
+    call<RecurringSchedule>("recurring_create", { input }),
+
+  /**
+   * Stop a recurring schedule. When `deleteFutureOccurrences` is true,
+   * the strictly-future materialised rows are removed; past entries are
+   * always kept. The template transaction stays in the table with
+   * `isRecurring = false` and a cleared `recurringScheduleId`.
+   */
+  remove: (scheduleId: string, deleteFutureOccurrences: boolean): Promise<void> =>
+    call<void>("recurring_delete", { scheduleId, deleteFutureOccurrences }),
+
+  /**
+   * Update a recurring schedule's shape. Any shape change drops the
+   * strictly-future occurrences and re-materialises them. Returns the
+   * refreshed schedule (with the up-to-date `nextDueDate`).
+   */
+  update: (
+    scheduleId: string,
+    patch: RecurringSchedulePatchInput,
+  ): Promise<RecurringSchedule> =>
+    call<RecurringSchedule>("recurring_update", { scheduleId, patch }),
+};
+
+// ---------- Scan / OCR ----------
+
+export const scan = {
+  extractReceipt: (attachmentId: string): Promise<StructuredReceipt> =>
+    call<StructuredReceipt>("scan_extract_receipt", { attachmentId }),
+
+  /**
+   * Income-document counterpart to `extractReceipt`. Pairs with
+   * `scan_extract_income_doc` on the Rust side; returns a sparse
+   * `StructuredIncomeDoc` whose fields the user reviews before saving
+   * (PRD §8.4).
+   */
+  extractIncomeDoc: (attachmentId: string): Promise<StructuredIncomeDoc> =>
+    call<StructuredIncomeDoc>("scan_extract_income_doc", { attachmentId }),
+
+  /**
+   * Store an OCR provider API key. The key is never returned to the
+   * frontend after this call — there's no getter on purpose. Used by
+   * the Scanning section of <SettingsScreen />.
+   */
+  setApiKey: (provider: string, apiKey: string): Promise<void> =>
+    call<void>("ocr_set_api_key", { provider, apiKey }),
+};

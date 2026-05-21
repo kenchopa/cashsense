@@ -1,0 +1,78 @@
+// Cashsense Tauri v2 entry point.
+//
+// Owns the database pool (see `db.rs`) and registers Tauri plugins plus
+// the typed command boundary (`commands::*`).
+//
+// Note: we intentionally do NOT register `tauri-plugin-sql`. Cashsense
+// owns its own `sqlx::SqlitePool` so it can control migrations, foreign
+// keys, and the schema lifecycle; the frontend talks to the database
+// exclusively through typed Tauri commands — never direct SQL.
+
+pub mod ai;
+pub mod commands;
+pub mod db;
+pub mod dto;
+pub mod repo;
+pub mod rpc_error;
+pub mod scan;
+
+use db::Db;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        // API keys are stored in <app_data>/secrets/{ocr,ai}.json with chmod 0600.
+        // Stronghold integration is deferred until an unlock-on-launch UX is
+        // designed (see specs/security-review.md H1).
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("resolving app data dir");
+            let db = tauri::async_runtime::block_on(Db::open(&app_data_dir))
+                .expect("opening Cashsense database");
+            app.manage(db);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::health::health_check,
+            commands::transactions::tx_list,
+            commands::transactions::tx_get,
+            commands::transactions::tx_create,
+            commands::transactions::tx_update,
+            commands::transactions::tx_delete,
+            commands::transactions::tx_search,
+            commands::transactions::summary_day,
+            commands::transactions::summary_month,
+            commands::transactions::summary_year,
+            commands::transactions::recent_transactions,
+            commands::transactions::category_breakdown,
+            commands::categories::category_list,
+            commands::categories::category_create,
+            commands::categories::category_update,
+            commands::categories::category_delete,
+            commands::categories::category_reassign_and_delete,
+            commands::attachments::attachment_save,
+            commands::attachments::attachment_get,
+            commands::attachments::attachment_list,
+            commands::attachments::read_picked_file,
+            commands::insights::insight_generate,
+            commands::insights::insight_get_cached,
+            commands::insights::ai_set_api_key,
+            commands::settings::settings_get,
+            commands::settings::settings_set,
+            commands::recurring::recurring_list_active,
+            commands::recurring::recurring_upcoming,
+            commands::recurring::recurring_advance,
+            commands::recurring::recurring_create,
+            commands::recurring::recurring_delete,
+            commands::recurring::recurring_update,
+            commands::scan::scan_extract_receipt,
+            commands::scan::scan_extract_income_doc,
+            commands::scan::ocr_set_api_key,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Cashsense Tauri application");
+}

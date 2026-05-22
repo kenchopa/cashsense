@@ -40,16 +40,31 @@ docker compose down -v   # stop AND ERASE all data (be careful)
 Your transactions, settings, and attachments live in a Docker volume
 called `cashsense_data` — they survive `down` but not `down -v`.
 
-## Updating
+## Updating to the latest version
 
-Pull the latest code, then:
+There's a script that does the whole thing for you — pulls the latest
+code, rebuilds, restarts. Your data is never touched.
+
+**macOS**: double-click `update.command` in this folder. (Terminal will
+open, run the update, and stay open until you press Enter.)
+
+**Windows**: double-click `update.bat`.
+
+**Linux** (or anyone who'd rather use a terminal): run `./update.sh`
+from this folder.
+
+If you have local edits to any files in this folder, the script will
+warn you before discarding them — say `n` to bail out and back the
+changes up first.
+
+If for any reason the scripts don't work, the manual equivalent is:
 
 ```bash
-docker compose build
-docker compose up -d
+git fetch origin master
+git reset --hard origin/master
+docker compose down
+docker compose up -d --build
 ```
-
-Your data is untouched.
 
 ## Optional: AI feedback + receipt scanning
 

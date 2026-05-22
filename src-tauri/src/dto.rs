@@ -562,6 +562,32 @@ pub struct StructuredIncomeDocDto {
     pub suggested_category_id: Option<String>,
 }
 
+/// Unified scan result from the auto-detect path. Carries both the
+/// classification (`kind`) and the union of fields from receipts +
+/// income docs. The frontend reads `kind` and pre-fills the review
+/// form accordingly; users can override the kind in the review step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedDocumentDto {
+    /// `"expense"` or `"income"`. The model classifies based on the
+    /// document content; if unsure it defaults to `"expense"` (the
+    /// review screen lets the user flip it).
+    pub kind: String,
+    /// Merchant (expense) or payer / issuer name (income).
+    pub title: Option<String>,
+    pub amount_cents: Option<i64>,
+    pub currency: Option<String>,
+    pub date: Option<String>,
+    /// Expense only — VAT / tax in minor units.
+    pub tax_cents: Option<i64>,
+    /// Income only — invoice / payslip number, if any.
+    pub reference: Option<String>,
+    /// Expense only.
+    pub line_items: Option<Vec<ReceiptLineItemDto>>,
+    /// Model's self-reported confidence: `"high" | "medium" | "low"`.
+    pub confidence: Option<String>,
+}
+
 // ---------- Health ----------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -63,7 +63,14 @@ const mockScanStore = create<MockScanState>((set) => ({
     attachmentId: "att-1",
   },
   reviewed: false,
-  setReview: (v: unknown) => setReviewMock(v),
+  // Mirror the real store's setReview, which clears the review
+  // acknowledgement so that the component must re-ack before confirm()
+  // will fire. The Save handler is the one legitimate caller that
+  // re-acks immediately; this catches regressions in that flow.
+  setReview: (v: unknown) => {
+    setReviewMock(v);
+    set({ reviewed: false });
+  },
   acknowledgeReview: () => set({ reviewed: true }),
   unacknowledgeReview: () => set({ reviewed: false }),
   confirm: () => confirmMock(),

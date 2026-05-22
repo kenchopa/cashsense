@@ -29,6 +29,7 @@ let settingsState: { value: Settings; patch: typeof patchSettingsMock } = {
   value: {
     ai: { enabled: false, provider: "off", lastInsightAt: null },
     ocr: { enabled: false, provider: "off" },
+    claudeBinaryPath: null,
     ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
     privacy: { sendNotesToAi: false },
   },
@@ -77,6 +78,7 @@ function resetState() {
     value: {
       ai: { enabled: false, provider: "off", lastInsightAt: null },
       ocr: { enabled: false, provider: "off" },
+    claudeBinaryPath: null,
       ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
       privacy: { sendNotesToAi: false },
     },

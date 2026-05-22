@@ -1,6 +1,6 @@
 /**
  * Tests for <QuickActions />. Mocks `useNavigate` and asserts that
- * clicking each of the four buttons routes to the correct path with
+ * clicking each of the action buttons routes to the correct path with
  * the right query string.
  */
 
@@ -24,12 +24,9 @@ describe("<QuickActions />", () => {
     fireEvent.click(screen.getByTestId("quick-add-expense"));
     expect(navigate).toHaveBeenLastCalledWith("/transactions/new?kind=expense");
 
-    fireEvent.click(screen.getByTestId("quick-scan-receipt"));
-    expect(navigate).toHaveBeenLastCalledWith("/scan?mode=expense");
+    fireEvent.click(screen.getByTestId("quick-scan-document"));
+    expect(navigate).toHaveBeenLastCalledWith("/scan");
 
-    fireEvent.click(screen.getByTestId("quick-scan-income"));
-    expect(navigate).toHaveBeenLastCalledWith("/scan?mode=income");
-
-    expect(navigate).toHaveBeenCalledTimes(4);
+    expect(navigate).toHaveBeenCalledTimes(3);
   });
 });

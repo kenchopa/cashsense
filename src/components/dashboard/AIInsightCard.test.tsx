@@ -18,6 +18,7 @@ vi.mock("react-router-dom", () => ({
 let settingsValue: Settings = {
   ai: { enabled: false, provider: "off", lastInsightAt: null },
   ocr: { enabled: false, provider: "off" },
+  claudeBinaryPath: null,
   ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
   privacy: { sendNotesToAi: false },
 };
@@ -48,6 +49,7 @@ beforeEach(() => {
   settingsValue = {
     ai: { enabled: false, provider: "off", lastInsightAt: null },
     ocr: { enabled: false, provider: "off" },
+  claudeBinaryPath: null,
     ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
     privacy: { sendNotesToAi: false },
   };

@@ -1,83 +1,76 @@
 /**
  * <OcrSettings /> — Scanning section of the Settings screen.
  *
- * Two controls:
- *   * Provider dropdown — persisted via `settings.set({ ocr: { ... } })`.
- *     Only "off" and "mindee" are functional today; the other entries
- *     are present so the type stays aligned with the Rust DTO, but
- *     show "Not implemented" labels.
- *   * API-key input (masked) + Save button — calls `scan.setApiKey`,
- *     which writes the key to the on-disk secret store. The frontend
- *     never reads the key back; "Saved" toast is the only feedback.
+ * Scanning is powered by the user's locally-installed Claude Code CLI.
+ * There are no API keys to manage; the user's existing `claude` install
+ * is the credential.
  *
- * Hard rule (PRD §15-ish, security): the API key is NEVER kept in
- * frontend state any longer than this component lives. We don't show
- * it back, we don't log it, and we clear the input on success.
+ * Two controls:
+ *   * On/Off toggle — persisted via `settings.set({ ocr: { ... } })`.
+ *     When on, scanning uses the `"claudeCode"` provider; when off the
+ *     Rust side rejects extract calls with `NotConfigured`.
+ *   * Binary-path override — optional text field. Empty means
+ *     "auto-discover" (Rust tries ~/.claude/local/claude,
+ *     ~/.npm-global/bin/claude, /opt/homebrew/bin/claude, etc., then
+ *     `which claude`). The override is only needed when the user has
+ *     a non-standard install location.
  */
 
 import { useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 
-import { scan } from "@/lib/tauri";
 import { isRpcError } from "@/lib/rpc-error";
-import type { OcrProvider } from "@/lib/db-types";
 import { useSettingsStore } from "@/stores/settings";
 import { useToast } from "@/components/ui/Toast";
 
-const PROVIDERS: { value: OcrProvider; label: string; available: boolean }[] = [
-  { value: "off", label: "Off", available: true },
-  { value: "mindee", label: "Mindee Expense Receipts", available: true },
-  { value: "google", label: "Google Cloud Vision (not implemented)", available: false },
-  { value: "textract", label: "AWS Textract (not implemented)", available: false },
-];
-
 export function OcrSettings() {
   const toast = useToast();
-  const settingsValue = useSettingsStore((s) => s.value);
+  const ocr = useSettingsStore((s) => s.value.ocr);
+  const binaryPath = useSettingsStore((s) => s.value.claudeBinaryPath);
   const patchSettings = useSettingsStore((s) => s.patch);
 
-  const provider = settingsValue.ocr.provider;
-  const [apiKey, setApiKey] = useState("");
-  const [savingKey, setSavingKey] = useState(false);
+  const enabled = ocr.provider === "claudeCode";
   const [savingProvider, setSavingProvider] = useState(false);
+  const [pathDraft, setPathDraft] = useState(binaryPath ?? "");
+  const [savingPath, setSavingPath] = useState(false);
 
-  async function handleProviderChange(e: ChangeEvent<HTMLSelectElement>) {
-    const next = e.target.value as OcrProvider;
+  async function handleToggle(e: ChangeEvent<HTMLInputElement>) {
+    const next = e.target.checked ? "claudeCode" : "off";
     setSavingProvider(true);
     try {
       await patchSettings({
-        ocr: { provider: next, enabled: next !== "off" },
+        ocr: { provider: next, enabled: next === "claudeCode" },
       });
-      toast.success("OCR provider updated.");
+      toast.success(
+        next === "claudeCode" ? "Scanning enabled." : "Scanning disabled.",
+      );
     } catch (err) {
       if (isRpcError(err)) toast.error(err.detail || err.kind);
-      else toast.error("Failed to update OCR provider.");
+      else toast.error("Failed to update scanning setting.");
     } finally {
       setSavingProvider(false);
     }
   }
 
-  async function handleSaveKey(event: FormEvent<HTMLFormElement>) {
+  async function handleSavePath(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!apiKey.trim()) {
-      toast.error("Paste an API key first.");
-      return;
-    }
-    if (provider === "off") {
-      toast.error("Pick a provider before saving a key.");
-      return;
-    }
-    setSavingKey(true);
+    setSavingPath(true);
     try {
-      await scan.setApiKey(provider, apiKey.trim());
-      toast.success("API key saved.");
-      // Clear the input so the key doesn't linger in React state.
-      setApiKey("");
+      const trimmed = pathDraft.trim();
+      // Top-level — shared with the AI insights pipeline.
+      await patchSettings({
+        claudeBinaryPath: trimmed === "" ? null : trimmed,
+      });
+      toast.success(
+        trimmed === ""
+          ? "Binary path cleared — will auto-discover."
+          : "Binary path saved.",
+      );
     } catch (err) {
       if (isRpcError(err)) toast.error(err.detail || err.kind);
-      else toast.error("Failed to save API key.");
+      else toast.error("Failed to save binary path.");
     } finally {
-      setSavingKey(false);
+      setSavingPath(false);
     }
   }
 
@@ -86,51 +79,67 @@ export function OcrSettings() {
       <header className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold">Scanning</h2>
         <p className="text-sm text-[var(--fg-muted)]">
-          Choose an OCR provider to extract receipt data. Without a
-          provider Cashsense uses a deterministic stub so you can try
-          the review flow without committing to a vendor.
+          Cashsense uses your local Claude Code install to extract data
+          from receipts and income documents. No extra API keys or
+          subscriptions — your existing Claude Code session is reused.
+        </p>
+        <p className="text-xs text-[var(--fg-muted)]">
+          Don't have it? Install with{" "}
+          <code className="rounded bg-[var(--bg-muted)] px-1 py-0.5">
+            npm i -g @anthropic-ai/claude-code
+          </code>
+          .
         </p>
       </header>
 
-      <label className="flex flex-col gap-1 text-sm">
-        <span className="text-xs font-medium text-[var(--fg-muted)]">
-          Provider
+      <label className="flex items-center justify-between gap-3 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-sm">
+        <span className="flex flex-col">
+          <span className="font-medium">Enable Claude Code scanning</span>
+          <span className="text-xs text-[var(--fg-muted)]">
+            {enabled
+              ? "Scanned data is reviewed before saving (always)."
+              : "Off — scan buttons surface a configuration error."}
+          </span>
         </span>
-        <select
-          value={provider}
-          onChange={handleProviderChange}
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={handleToggle}
           disabled={savingProvider}
-          className={inputClass}
-        >
-          {PROVIDERS.map((p) => (
-            <option key={p.value} value={p.value} disabled={!p.available}>
-              {p.label}
-            </option>
-          ))}
-        </select>
+          className="h-4 w-4"
+          data-testid="ocr-enable-toggle"
+        />
       </label>
 
-      <form onSubmit={handleSaveKey} className="flex flex-col gap-2">
+      <form onSubmit={handleSavePath} className="flex flex-col gap-2">
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-xs font-medium text-[var(--fg-muted)]">
-            API key
+            Claude Code binary path (optional, shared with AI feedback)
           </span>
           <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="Paste your provider API key"
+            type="text"
+            value={pathDraft}
+            onChange={(e) => setPathDraft(e.target.value)}
+            placeholder="Leave blank to auto-discover"
             autoComplete="off"
+            spellCheck={false}
             className={inputClass}
+            data-testid="ocr-binary-path"
           />
+          <span className="text-xs text-[var(--fg-muted)]">
+            Only needed if the binary lives somewhere unusual. Auto-discovery
+            checks <code>~/.claude/local/claude</code>,{" "}
+            <code>~/.npm-global/bin/claude</code>,{" "}
+            <code>/opt/homebrew/bin/claude</code>, etc.
+          </span>
         </label>
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={savingKey || provider === "off" || apiKey.trim() === ""}
+            disabled={savingPath}
             className="rounded-md bg-[var(--primary)] px-4 py-2 text-sm font-medium text-[var(--primary-fg)] disabled:opacity-50"
           >
-            {savingKey ? "Saving…" : "Save key"}
+            {savingPath ? "Saving…" : "Save path"}
           </button>
         </div>
       </form>

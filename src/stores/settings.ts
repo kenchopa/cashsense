@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
     enabled: false,
     provider: "off",
   },
+  claudeBinaryPath: null,
   ui: {
     theme: "system",
     lastFilter: null,

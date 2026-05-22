@@ -33,6 +33,7 @@ import type {
   RecurringSchedulePatchInput,
   Settings,
   SettingsPatch,
+  ScannedDocument,
   StructuredIncomeDoc,
   StructuredReceipt,
   Transaction,
@@ -150,17 +151,11 @@ export const insights = {
 };
 
 // ---------- AI ----------
-
-export const ai = {
-  /**
-   * Store an AI provider API key. Mirrors `scan.setApiKey`: the key
-   * is written to a chmod-0600 secrets file and is NEVER returned to
-   * the frontend. There is no getter on purpose. Used by the AI
-   * section of <SettingsScreen />.
-   */
-  setApiKey: (provider: string, apiKey: string): Promise<void> =>
-    call<void>("ai_set_api_key", { provider, apiKey }),
-};
+//
+// AI insights now run through the user's local Claude Code CLI (see
+// `ai/claude_code.rs`), so there's no API-key surface here anymore.
+// All AI calls go through `useInsightsStore.generate()` → the
+// `insight_generate` Tauri command.
 
 // ---------- Settings ----------
 
@@ -225,10 +220,11 @@ export const scan = {
     call<StructuredIncomeDoc>("scan_extract_income_doc", { attachmentId }),
 
   /**
-   * Store an OCR provider API key. The key is never returned to the
-   * frontend after this call — there's no getter on purpose. Used by
-   * the Scanning section of <SettingsScreen />.
+   * Auto-detect path — asks the provider to classify the document as
+   * expense vs. income AND extract the fields in one call. Used by the
+   * unified scan flow; the receipt/income-doc commands above remain
+   * for callers that already know the kind.
    */
-  setApiKey: (provider: string, apiKey: string): Promise<void> =>
-    call<void>("ocr_set_api_key", { provider, apiKey }),
+  extractAuto: (attachmentId: string): Promise<ScannedDocument> =>
+    call<ScannedDocument>("scan_extract_auto", { attachmentId }),
 };

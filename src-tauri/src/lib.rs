@@ -9,6 +9,7 @@
 // exclusively through typed Tauri commands — never direct SQL.
 
 pub mod ai;
+pub mod claude_cli;
 pub mod commands;
 pub mod db;
 pub mod dto;
@@ -23,9 +24,10 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        // API keys are stored in <app_data>/secrets/{ocr,ai}.json with chmod 0600.
-        // Stronghold integration is deferred until an unlock-on-launch UX is
-        // designed (see specs/security-review.md H1).
+        // Both AI insights and scanning use the user's local `claude`
+        // CLI (Claude Code), so there's no API key storage in this app
+        // anymore. The shared subprocess plumbing lives in
+        // `crate::claude_cli`.
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -60,7 +62,6 @@ pub fn run() {
             commands::attachments::read_picked_file,
             commands::insights::insight_generate,
             commands::insights::insight_get_cached,
-            commands::insights::ai_set_api_key,
             commands::settings::settings_get,
             commands::settings::settings_set,
             commands::recurring::recurring_list_active,
@@ -71,7 +72,7 @@ pub fn run() {
             commands::recurring::recurring_update,
             commands::scan::scan_extract_receipt,
             commands::scan::scan_extract_income_doc,
-            commands::scan::ocr_set_api_key,
+            commands::scan::scan_extract_auto,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cashsense Tauri application");

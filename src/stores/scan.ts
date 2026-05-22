@@ -36,13 +36,22 @@ import { create } from "zustand";
 import { attachments, scan as scanApi, tx } from "@/lib/tauri";
 import type {
   NewTransactionInput,
+  ScannedDocument,
   StructuredIncomeDoc,
   StructuredReceipt,
+  TransactionKind,
   Transaction,
 } from "@/lib/db-types";
 import { isRpcError, RpcError, type RpcErrorPayload } from "@/lib/rpc-error";
 
-export type ScanMode = "expense" | "income";
+/**
+ * Scan mode.
+ *  - `"auto"` (default): the provider classifies the document and we
+ *    show a kind toggle in the review screen.
+ *  - `"expense"` / `"income"`: legacy explicit-mode paths kept for
+ *    callers that already know what the user is scanning.
+ */
+export type ScanMode = "auto" | "expense" | "income";
 
 export type ScanState =
   | "idle"
@@ -61,7 +70,11 @@ export type ScanImagePayload = {
   filename: string | null;
 };
 
-export type ScanExtraction = StructuredReceipt | StructuredIncomeDoc | null;
+export type ScanExtraction =
+  | StructuredReceipt
+  | StructuredIncomeDoc
+  | ScannedDocument
+  | null;
 
 export interface ScanStoreState {
   state: ScanState;
@@ -69,8 +82,23 @@ export interface ScanStoreState {
   image: ScanImagePayload | null;
   /** Saved attachment id once the image is persisted via `attachments.save`. */
   attachmentId: string | null;
-  /** Provider output. Either a receipt (mode=expense) or income doc. */
+  /**
+   * Provider output. One of `StructuredReceipt`, `StructuredIncomeDoc`,
+   * or `ScannedDocument` depending on which extract path was used.
+   */
   ocrResult: ScanExtraction;
+  /**
+   * Auto-detected document kind, set during `extract()` when running
+   * in `"auto"` mode. The review screen seeds its kind picker from
+   * this value (with override allowed). `null` for explicit modes.
+   */
+  detectedKind: TransactionKind | null;
+  /**
+   * Confidence band reported by the model alongside the kind. Surfaced
+   * on the review screen so users know when to look twice. `null`
+   * when not running auto-detect or when the model didn't report one.
+   */
+  confidence: ScannedDocument["confidence"] | null;
   /** Editable review values, seeded from `ocrResult` then user-edited. */
   reviewValues: Partial<NewTransactionInput> | null;
   savedTransactionId: string | null;
@@ -102,6 +130,8 @@ const INITIAL: Pick<
   | "image"
   | "attachmentId"
   | "ocrResult"
+  | "detectedKind"
+  | "confidence"
   | "reviewValues"
   | "savedTransactionId"
   | "reviewed"
@@ -112,6 +142,8 @@ const INITIAL: Pick<
   image: null,
   attachmentId: null,
   ocrResult: null,
+  detectedKind: null,
+  confidence: null,
   reviewValues: null,
   savedTransactionId: null,
   reviewed: false,
@@ -134,16 +166,37 @@ function captureRpcError(err: unknown): RpcError {
 /** Convert a scanned receipt into a pre-filled NewTransactionInput. */
 function receiptToReview(
   r: StructuredReceipt,
-  mode: ScanMode,
+  kind: TransactionKind,
 ): Partial<NewTransactionInput> {
   return {
-    kind: mode,
+    kind,
     title: r.merchant ?? "",
     amountCents: r.totalCents ?? undefined,
     currency: r.currency ?? "EUR",
     date: r.date ?? undefined,
     merchantOrSource: r.merchant ?? null,
     categoryId: r.suggestedCategoryId ?? null,
+  };
+}
+
+/**
+ * Convert a unified `ScannedDocument` (auto-detect path) into a
+ * pre-filled NewTransactionInput. `kind` comes from the model — the
+ * review screen lets the user flip it. Reference (income-only) and
+ * line-items (expense-only) are dropped here because the review form
+ * doesn't expose them; reference falls into `notes` for visibility.
+ */
+function documentToReview(
+  d: ScannedDocument,
+): Partial<NewTransactionInput> {
+  return {
+    kind: d.kind,
+    title: d.title ?? "",
+    amountCents: d.amountCents ?? undefined,
+    currency: d.currency ?? "EUR",
+    date: d.date ?? undefined,
+    merchantOrSource: d.title ?? null,
+    notes: d.kind === "income" ? d.reference ?? null : null,
   };
 }
 
@@ -222,7 +275,20 @@ export const useScanStore = create<ScanStoreState>((set, get) => ({
         mimeType: image.mimeType,
         fileExtension: extensionFromMime(image.mimeType),
       });
-      if (mode === "income") {
+      if (mode === "auto") {
+        const doc = await scanApi.extractAuto(saved.id);
+        const seeded = documentToReview(doc);
+        seeded.attachmentId = saved.id;
+        set({
+          state: "reviewing",
+          attachmentId: saved.id,
+          ocrResult: doc,
+          detectedKind: doc.kind,
+          confidence: doc.confidence ?? null,
+          reviewValues: seeded,
+          error: null,
+        });
+      } else if (mode === "income") {
         const incomeDoc = await scanApi.extractIncomeDoc(saved.id);
         const seeded = incomeDocToReview(incomeDoc);
         // Stamp the attachmentId onto the review values so the eventual
@@ -232,12 +298,13 @@ export const useScanStore = create<ScanStoreState>((set, get) => ({
           state: "reviewing",
           attachmentId: saved.id,
           ocrResult: incomeDoc,
+          detectedKind: "income",
           reviewValues: seeded,
           error: null,
         });
       } else {
         const receipt = await scanApi.extractReceipt(saved.id);
-        const seeded = receiptToReview(receipt, mode);
+        const seeded = receiptToReview(receipt, "expense");
         // Stamp the attachmentId onto the review values so the eventual
         // `tx.create` links the receipt to the transaction.
         seeded.attachmentId = saved.id;
@@ -245,6 +312,7 @@ export const useScanStore = create<ScanStoreState>((set, get) => ({
           state: "reviewing",
           attachmentId: saved.id,
           ocrResult: receipt,
+          detectedKind: "expense",
           reviewValues: seeded,
           error: null,
         });

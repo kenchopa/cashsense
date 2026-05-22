@@ -5,20 +5,20 @@
  * shortcuts to:
  *   - Add income     (→ /transactions/new?kind=income)
  *   - Add expense    (→ /transactions/new?kind=expense)
- *   - Scan receipt   (→ /scan?mode=expense)
- *   - Scan income    (→ /scan?mode=income)
+ *   - Scan document  (→ /scan)
  *
- * Tasks 6 (transactions) and 11/12 (scan) will honour those query
- * params when they implement the real screens; for now the routes
- * just navigate — the screens render placeholders.
+ * Scanning uses the auto-detect path (Claude classifies expense vs.
+ * income from the document), so there's a single entry rather than
+ * separate receipt / income-doc actions.
  */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 
-import { PlusIcon, TrendingDownIcon, TrendingUpIcon, CameraIcon, FileTextIcon } from "./icons";
+import { PlusIcon, TrendingDownIcon, TrendingUpIcon, CameraIcon } from "./icons";
 import type { NavItem } from "./nav";
 import { Sheet } from "@/components/ui/Sheet";
+import { isMobilePlatform } from "@/lib/platform";
 
 export interface BottomNavProps {
   items: NavItem[];
@@ -45,22 +45,27 @@ const QUICK_ACTIONS: QuickAction[] = [
     icon: TrendingDownIcon,
   },
   {
-    label: "Scan receipt",
-    description: "Capture an expense from a photo",
-    to: "/scan?mode=expense",
+    label: "Scan document",
+    description: "Capture a receipt or income document — Claude figures out which",
+    to: "/scan",
     icon: CameraIcon,
-  },
-  {
-    label: "Scan income document",
-    description: "Capture an income from a document",
-    to: "/scan?mode=income",
-    icon: FileTextIcon,
   },
 ];
 
 export function BottomNav({ items }: BottomNavProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const navigate = useNavigate();
+
+  // Scanner spawns the `claude` CLI as a subprocess, which is blocked
+  // by the iOS/Android sandbox. Drop scan actions from the quick-action
+  // sheet on mobile so we don't surface buttons that always error.
+  const actions = useMemo(
+    () =>
+      isMobilePlatform()
+        ? QUICK_ACTIONS.filter((a) => !a.to.startsWith("/scan"))
+        : QUICK_ACTIONS,
+    [],
+  );
 
   // Split the nav items around the central FAB. We render the first
   // two on the left and the rest on the right so the FAB stays
@@ -102,7 +107,7 @@ export function BottomNav({ items }: BottomNavProps) {
 
       <Sheet open={sheetOpen} onOpenChange={setSheetOpen} title="Quick actions">
         <ul className="flex flex-col gap-2">
-          {QUICK_ACTIONS.map((action) => {
+          {actions.map((action) => {
             const Icon = action.icon;
             return (
               <li key={action.to}>

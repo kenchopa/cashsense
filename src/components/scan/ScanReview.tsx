@@ -35,6 +35,7 @@ import type {
 } from "@/lib/db-types";
 
 interface FormState {
+  kind: TransactionKind;
   title: string;
   amount: string;
   taxAmount: string;
@@ -46,9 +47,11 @@ interface FormState {
 function seedForm(
   values: Partial<NewTransactionInput> | null,
   taxCents: number | null,
+  fallbackKind: TransactionKind,
 ): FormState {
   const currency = values?.currency ?? "EUR";
   return {
+    kind: values?.kind ?? fallbackKind,
     title: values?.title ?? "",
     amount:
       typeof values?.amountCents === "number"
@@ -77,6 +80,8 @@ export function ScanReview() {
   const ocrResult = useScanStore((s) => s.ocrResult);
   const reviewValues = useScanStore((s) => s.reviewValues);
   const mode = useScanStore((s) => s.mode);
+  const detectedKind = useScanStore((s) => s.detectedKind);
+  const confidence = useScanStore((s) => s.confidence);
   const state = useScanStore((s) => s.state);
   const reviewed = useScanStore((s) => s.reviewed);
   const setReview = useScanStore((s) => s.setReview);
@@ -88,11 +93,15 @@ export function ScanReview() {
   const categories = useCategoriesStore((s) => s.items);
   const loadCategories = useCategoriesStore((s) => s.load);
 
-  // Seed the local form once from the OCR result.
+  // Seed the local form once from the OCR result. The kind picker is
+  // sourced from the auto-detect classification (`detectedKind`) with
+  // the legacy mode as the fallback for explicit-mode flows.
   const initialTaxCents =
     ocrResult && "taxCents" in ocrResult ? ocrResult.taxCents : null;
+  const fallbackKind: TransactionKind =
+    detectedKind ?? (mode === "income" ? "income" : "expense");
   const [form, setForm] = useState<FormState>(() =>
-    seedForm(reviewValues, initialTaxCents),
+    seedForm(reviewValues, initialTaxCents, fallbackKind),
   );
   const [submitting, setSubmitting] = useState(false);
 
@@ -102,15 +111,33 @@ export function ScanReview() {
     }
   }, [categories.length, loadCategories]);
 
-  const kind: TransactionKind = mode === "income" ? "income" : "expense";
+  const kind: TransactionKind = form.kind;
   const filteredCategories = useMemo(
     () => filterCategoriesByKind(categories, kind),
     [categories, kind],
   );
 
+  // If the selected category isn't valid for the current kind (e.g.
+  // user flipped expense→income with an expense-only category still
+  // selected), fall through to "no category" rather than mismatching
+  // the <select>. We don't mutate state — deriving keeps render pure.
+  const effectiveCategoryId =
+    form.categoryId === "" ||
+    filteredCategories.some((c) => c.id === form.categoryId)
+      ? form.categoryId
+      : "";
+
   function patch<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((s) => ({ ...s, [key]: value }));
   }
+
+  // Designed to show a one-line note above the form when auto-detect
+  // was used. Empty for explicit-mode flows so we don't surface noise.
+  const detectionHint =
+    mode === "auto"
+      ? `Detected as ${kind === "income" ? "income" : "expense"}` +
+        (confidence ? ` (${confidence} confidence)` : "")
+      : null;
 
   const amountCents = parseAmountToCents(form.amount, form.currency);
   const isFormValid =
@@ -140,6 +167,12 @@ export function ScanReview() {
         date: form.date,
         categoryId: form.categoryId || null,
       });
+      // `setReview` defensively clears the review acknowledgement so
+      // that *user* edits invalidate the gate. The Save path is the one
+      // legitimate caller that needs to flush final values without
+      // re-prompting the checkbox — re-ack immediately so `confirm()`
+      // sees the user's still-valid acknowledgement.
+      acknowledgeReview();
       const created = await confirm();
       if (created) {
         toast.success("Saved scanned transaction.");
@@ -174,6 +207,37 @@ export function ScanReview() {
         noValidate
         data-testid="scan-review-form"
       >
+        <fieldset
+          className="flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3"
+          data-testid="scan-kind-picker"
+        >
+          <legend className="px-1 text-xs uppercase tracking-wide text-[var(--fg-muted)]">
+            Type
+          </legend>
+          <div className="flex gap-2">
+            <KindPill
+              label="Expense"
+              checked={form.kind === "expense"}
+              onClick={() => patch("kind", "expense")}
+              testId="scan-kind-expense"
+            />
+            <KindPill
+              label="Income"
+              checked={form.kind === "income"}
+              onClick={() => patch("kind", "income")}
+              testId="scan-kind-income"
+            />
+          </div>
+          {detectionHint ? (
+            <p
+              className="text-xs text-[var(--fg-muted)]"
+              data-testid="scan-detection-hint"
+            >
+              {detectionHint}. Flip the type above if Claude got it wrong.
+            </p>
+          ) : null}
+        </fieldset>
+
         <label
           htmlFor={`${fieldId}-title`}
           className="flex flex-col gap-1 text-sm"
@@ -271,7 +335,7 @@ export function ScanReview() {
           </span>
           <select
             id={`${fieldId}-category`}
-            value={form.categoryId}
+            value={effectiveCategoryId}
             onChange={(e) => patch("categoryId", e.target.value)}
             className={inputClass}
           >
@@ -324,3 +388,29 @@ export function ScanReview() {
 
 const inputClass =
   "w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--fg)] focus:border-[var(--primary)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/30";
+
+interface KindPillProps {
+  label: string;
+  checked: boolean;
+  onClick: () => void;
+  testId?: string;
+}
+
+function KindPill({ label, checked, onClick, testId }: KindPillProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={checked}
+      data-testid={testId}
+      className={[
+        "flex-1 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors",
+        checked
+          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-fg)]"
+          : "border-[var(--border)] bg-[var(--bg)] text-[var(--fg)] hover:bg-[var(--bg-muted)]",
+      ].join(" ")}
+    >
+      {label}
+    </button>
+  );
+}

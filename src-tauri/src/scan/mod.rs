@@ -1,20 +1,19 @@
-//! Scan pipeline: OCR providers behind a single trait.
+//! Scan pipeline: vision providers behind a single trait.
 //!
 //! The frontend never knows which provider is wired up. It calls
-//! `scan_extract_receipt(attachment_id)` and gets back a structured
-//! receipt — or an `RpcError::NotConfigured` when the user hasn't picked
-//! a provider yet.
+//! `scan_extract_receipt(attachment_id)` / `scan_extract_income_doc` and
+//! gets back a structured result — or an `RpcError::NotConfigured` when
+//! the user hasn't picked a provider yet.
 //!
-//! Providers live behind `ScanProvider` (trait-object boxed) so the
-//! selection logic in [`provider::current_provider`] can swap them at
-//! runtime based on `Settings.ocr.provider` + the user-supplied API key.
-//! The default (and tests) use [`stub::StubProvider`], which returns a
-//! deterministic fake receipt — useful for dev work without a key, but
-//! **never** auto-saved: every code path still routes through the
-//! mandatory review screen on the frontend (PRD §8.4).
+//! Today there's one real provider: [`claude_code::ClaudeCodeProvider`],
+//! which shells out to the user's locally-installed `claude` CLI. The
+//! default (and tests) use [`stub::StubProvider`], which returns a
+//! deterministic fake — useful for dev work without Claude Code
+//! installed, but **never** auto-saved: every code path still routes
+//! through the mandatory review screen on the frontend (PRD §8.4).
 
+pub mod claude_code;
 pub mod error;
-pub mod mindee;
 pub mod provider;
 pub mod stub;
 pub mod types;
@@ -22,7 +21,10 @@ pub mod types;
 use async_trait::async_trait;
 
 pub use error::ScanError;
-pub use types::{ReceiptLineItem, StructuredIncomeDoc, StructuredReceipt};
+pub use types::{
+    ReceiptLineItem, ScanConfidence, ScannedDocument, ScannedKind, StructuredIncomeDoc,
+    StructuredReceipt,
+};
 
 #[async_trait]
 pub trait ScanProvider: Send + Sync {
@@ -32,15 +34,29 @@ pub trait ScanProvider: Send + Sync {
         mime_type: &str,
     ) -> Result<StructuredReceipt, ScanError>;
 
-    /// Reserved for Task 12. Default implementation returns
-    /// `ScanError::NotConfigured` so providers can opt in incrementally.
+    /// Default implementation returns `NotConfigured` so providers can
+    /// opt in incrementally.
     async fn extract_income_doc(
         &self,
         _bytes: &[u8],
         _mime_type: &str,
     ) -> Result<StructuredIncomeDoc, ScanError> {
         Err(ScanError::NotConfigured(
-            "income document extraction is not implemented for this provider (Task 12)".into(),
+            "income document extraction is not implemented for this provider".into(),
+        ))
+    }
+
+    /// Unified auto-detect path. Classifies the document as income or
+    /// expense and returns the union of fields. Providers that can't
+    /// classify return `NotConfigured`; the frontend will then ask the
+    /// user to use a manual path.
+    async fn extract_document(
+        &self,
+        _bytes: &[u8],
+        _mime_type: &str,
+    ) -> Result<ScannedDocument, ScanError> {
+        Err(ScanError::NotConfigured(
+            "auto-detect extraction is not implemented for this provider".into(),
         ))
     }
 }

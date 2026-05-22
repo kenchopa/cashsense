@@ -1,18 +1,16 @@
 /**
  * Tests for <AISettings />.
  *
- * Mocking strategy mirrors `CategoryManager.test.tsx`: settings + insights
- * stores are module-mocked, the `@/lib/tauri` `ai` namespace is stubbed,
- * and the Toast hook is mocked so we can assert success/error calls.
- *
- * We don't use `@testing-library/user-event` (not installed); fireEvent
- * covers everything the component needs.
+ * AI feedback now runs through the local Claude Code CLI — there's no
+ * API key flow anymore. The toggle flips `ai.enabled` + `ai.provider`
+ * together (off ↔ claudeCode), the Test button generates an insight,
+ * and the disclosure sheet shows what aggregates leave the app.
  */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Settings, SettingsPatch } from "@/lib/db-types";
+import type { AiInsight, Settings, SettingsPatch } from "@/lib/db-types";
 
 // ----- Store mocks -----
 
@@ -56,12 +54,11 @@ vi.mock("@/stores/insights", () => ({
   ),
 }));
 
-const { setApiKeyMock } = vi.hoisted(() => ({ setApiKeyMock: vi.fn() }));
-
 vi.mock("@/lib/tauri", () => ({
-  ai: {
-    setApiKey: setApiKeyMock,
-  },
+  // No AI surface left on the IPC layer — kept as an empty object so
+  // any accidental imports surface as `undefined.method` rather than a
+  // module-load error.
+  ai: {},
 }));
 
 const toastSuccessMock = vi.fn();
@@ -102,6 +99,7 @@ function makeSettings(overrides: Partial<Settings["ai"]> = {}): Settings {
       ...overrides,
     },
     ocr: { enabled: false, provider: "off" },
+    claudeBinaryPath: null,
     ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
     privacy: { sendNotesToAi: false },
   };
@@ -111,8 +109,6 @@ beforeEach(() => {
   patchMock.mockReset();
   patchMock.mockResolvedValue(makeSettings());
   generateMock.mockReset();
-  setApiKeyMock.mockReset();
-  setApiKeyMock.mockResolvedValue(undefined);
   toastSuccessMock.mockReset();
   toastErrorMock.mockReset();
 
@@ -127,34 +123,75 @@ beforeEach(() => {
 });
 
 describe("<AISettings />", () => {
-  it("renders the disabled state by default with key input disabled", () => {
+  it("renders the disabled state by default with the test button hidden", () => {
     render(<AISettings />);
     const toggle = screen.getByTestId("ai-enabled-toggle") as HTMLInputElement;
     expect(toggle.checked).toBe(false);
-    const keyInput = screen.getByTestId("ai-api-key-input") as HTMLInputElement;
-    expect(keyInput.disabled).toBe(true);
-    expect(keyInput.type).toBe("password");
-    // Test button is hidden when AI is off.
     expect(screen.queryByTestId("ai-test-button")).toBeNull();
+    // Old API-key UI must not return.
+    expect(screen.queryByTestId("ai-api-key-input")).toBeNull();
+    expect(screen.queryByTestId("ai-save-key-button")).toBeNull();
+    expect(screen.queryByTestId("ai-provider-select")).toBeNull();
   });
 
-  it("toggles AI on via the enabled checkbox", async () => {
+  it("flips ai.enabled and ai.provider together when the toggle is clicked on", () => {
     render(<AISettings />);
-    const toggle = screen.getByTestId("ai-enabled-toggle");
-    fireEvent.click(toggle);
-    expect(patchMock).toHaveBeenCalledWith({ ai: { enabled: true } });
+    fireEvent.click(screen.getByTestId("ai-enabled-toggle"));
+    expect(patchMock).toHaveBeenCalledWith({
+      ai: { enabled: true, provider: "claudeCode" },
+    });
   });
 
-  it("shows the Test button only when AI is enabled with a real provider", () => {
-    settingsState.value = makeSettings({ enabled: true, provider: "anthropic" });
+  it("flips ai.enabled and ai.provider together when the toggle is clicked off", () => {
+    settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
+    render(<AISettings />);
+    fireEvent.click(screen.getByTestId("ai-enabled-toggle"));
+    expect(patchMock).toHaveBeenCalledWith({
+      ai: { enabled: false, provider: "off" },
+    });
+  });
+
+  it("shows the Test button only when AI is on AND provider is claudeCode", () => {
+    settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
     render(<AISettings />);
     expect(screen.getByTestId("ai-test-button")).toBeInTheDocument();
   });
 
-  it("hides the Test button when AI is enabled but provider is 'off'", () => {
+  it("hides the Test button when AI is enabled but provider is 'off' (inconsistent legacy state)", () => {
     settingsState.value = makeSettings({ enabled: true, provider: "off" });
     render(<AISettings />);
     expect(screen.queryByTestId("ai-test-button")).toBeNull();
+  });
+
+  it("calls insights.generate when the Test button is clicked and surfaces the headline", async () => {
+    settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
+    const insight: AiInsight = {
+      id: "ins-1",
+      userId: "u",
+      periodType: "month",
+      periodStart: "2026-05-01",
+      periodEnd: "2026-05-31",
+      payloadJson: JSON.stringify({
+        headline: "You're doing great this month.",
+        body: "Income held steady.",
+        tone: "celebratory",
+        suggestions: [],
+        flags: [],
+      }),
+      provider: "claudeCode",
+      createdAt: "2026-05-22T00:00:00Z",
+    };
+    generateMock.mockResolvedValueOnce(insight);
+
+    render(<AISettings />);
+    fireEvent.click(screen.getByTestId("ai-test-button"));
+
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("ai-test-headline")).toHaveTextContent(
+        "You're doing great this month.",
+      ),
+    );
   });
 
   it("opens the disclosure sheet and renders the 'what we send' list", () => {
@@ -166,24 +203,5 @@ describe("<AISettings />", () => {
     expect(content.textContent).toMatch(/Category breakdown/);
     expect(content.textContent).toMatch(/We NEVER send/);
     expect(content.textContent).toMatch(/Transaction titles or notes/);
-  });
-
-  it("saves the API key and clears the input on success", async () => {
-    settingsState.value = makeSettings({ enabled: true, provider: "anthropic" });
-    render(<AISettings />);
-
-    const keyInput = screen.getByTestId("ai-api-key-input") as HTMLInputElement;
-    fireEvent.change(keyInput, { target: { value: "sk-test-key" } });
-    expect(keyInput.value).toBe("sk-test-key");
-
-    const saveButton = screen.getByTestId("ai-save-key-button");
-    fireEvent.click(saveButton);
-
-    // Wait a microtask for the async handler.
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(setApiKeyMock).toHaveBeenCalledWith("anthropic", "sk-test-key");
-    expect(toastSuccessMock).toHaveBeenCalledWith("API key saved.");
   });
 });

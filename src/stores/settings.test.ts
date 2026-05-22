@@ -36,8 +36,9 @@ describe("useSettingsStore", () => {
 
   it("load() replaces value with the server response", async () => {
     const server: Settings = {
-      ai: { enabled: true, provider: "anthropic", lastInsightAt: null },
+      ai: { enabled: true, provider: "claudeCode", lastInsightAt: null },
       ocr: { enabled: false, provider: "off" },
+      claudeBinaryPath: null,
       ui: { theme: "dark", lastFilter: null, lastOverviewTab: "month" },
       privacy: { sendNotesToAi: false },
     };
@@ -53,20 +54,20 @@ describe("useSettingsStore", () => {
   it("patch() applies the server-merged result", async () => {
     const merged: Settings = {
       ...DEFAULT_SETTINGS,
-      ai: { enabled: true, provider: "anthropic", lastInsightAt: null },
+      ai: { enabled: true, provider: "claudeCode", lastInsightAt: null },
       ui: { theme: "dark", lastFilter: null, lastOverviewTab: "month" },
     };
     vi.mocked(settings.set).mockResolvedValueOnce(merged);
 
     const result = await useSettingsStore.getState().patch({
-      ai: { enabled: true, provider: "anthropic" },
+      ai: { enabled: true, provider: "claudeCode" },
       ui: { theme: "dark" },
     });
 
     expect(result).toEqual(merged);
     expect(useSettingsStore.getState().value).toEqual(merged);
     expect(settings.set).toHaveBeenCalledWith({
-      ai: { enabled: true, provider: "anthropic" },
+      ai: { enabled: true, provider: "claudeCode" },
       ui: { theme: "dark" },
     });
   });

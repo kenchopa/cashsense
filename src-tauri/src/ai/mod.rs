@@ -7,17 +7,22 @@
 //!
 //! Providers live behind `InsightProvider` (trait-object boxed) so the
 //! selection logic in [`provider::current_provider`] can swap them at
-//! runtime based on `settings.ai.enabled` + `settings.ai.provider` +
-//! the user-supplied API key. The default (and tests) use
-//! [`stub::StubProvider`], which returns a deterministic stub response.
+//! runtime based on `settings.ai.enabled` + `settings.ai.provider`.
+//! The single real provider today is
+//! [`claude_code::ClaudeCodeInsightProvider`], which shells out to the
+//! user's locally-installed `claude` CLI (reusing their Claude Code
+//! session — no separate API key). The [`stub::StubProvider`] is wired
+//! for tests / dev work without Claude Code installed.
 //!
 //! PRD §15 hard rule: only aggregates leave the app. Individual
 //! transactions, raw notes, raw titles, and raw merchant strings MUST
 //! NEVER be included in the [`types::InsightRequest`] passed to a
 //! provider. The privacy unit test in `tests` enforces this with a
-//! sentinel string.
+//! sentinel string. Switching from direct Anthropic API to the local
+//! `claude` CLI does not change this contract — it only changes the
+//! transport.
 
-pub mod claude;
+pub mod claude_code;
 pub mod error;
 pub mod provider;
 pub mod stub;

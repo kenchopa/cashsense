@@ -1,24 +1,25 @@
-//! Scan / OCR commands.
+//! Scan commands.
 //!
-//! `scan_extract_receipt` is the only command frontend code calls today.
-//! It:
-//!   1. Looks up the attachment row by id.
-//!   2. Reads the file bytes from disk.
-//!   3. Picks a provider (`current_provider`) — Mindee when configured,
-//!      stub otherwise.
-//!   4. Calls `extract_receipt` and converts the result into a DTO.
+//! Two extraction commands, one each for receipts and income documents.
+//! Both:
+//!   1. Look up the attachment row by id.
+//!   2. Read the file bytes from disk (with the canonicalise-inside
+//!      guard from `commands::attachments`).
+//!   3. Pick the active provider (`current_provider`) — Claude Code if
+//!      configured, stub for the undocumented `"stub"` setting, error
+//!      otherwise.
+//!   4. Call the provider and return the structured DTO.
 //!
-//! `ocr_set_api_key` writes the API key to the on-disk secret store
-//! (see `scan::provider`). The key NEVER round-trips back to the
-//! frontend — there's no "get key" command on purpose.
+//! PRD §8.4 still applies: results are returned to the renderer for
+//! mandatory user review; nothing is auto-saved.
 
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::Db;
-use crate::dto::{StructuredIncomeDocDto, StructuredReceiptDto};
+use crate::dto::{ScannedDocumentDto, StructuredIncomeDocDto, StructuredReceiptDto};
 use crate::repo;
 use crate::rpc_error::{RpcError, RpcResult};
-use crate::scan::provider::{current_provider, set_api_key};
+use crate::scan::provider::current_provider;
 
 /// Resolve an attachment id to (bytes, mime_type). Shared by the
 /// receipt and income-doc commands so the disk-read + not-found
@@ -64,15 +65,14 @@ pub async fn scan_extract_receipt(
     attachment_id: String,
 ) -> RpcResult<StructuredReceiptDto> {
     let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
-    let provider = current_provider(&app, &db).await?;
+    let provider = current_provider(&db).await?;
     let structured = provider.extract_receipt(&bytes, &mime_type).await?;
     Ok(structured.into())
 }
 
-/// Income-document counterpart to `scan_extract_receipt`. Mirrors the
-/// same error mapping (auth → `NotConfigured` so the frontend can route
-/// the user to Settings). PRD §8.4 still applies: the result is
-/// returned for review only; the renderer never auto-saves.
+/// Income-document counterpart to `scan_extract_receipt`. PRD §8.4
+/// still applies: the result is returned for review only; the renderer
+/// never auto-saves.
 #[tauri::command]
 pub async fn scan_extract_income_doc(
     app: AppHandle,
@@ -80,23 +80,23 @@ pub async fn scan_extract_income_doc(
     attachment_id: String,
 ) -> RpcResult<StructuredIncomeDocDto> {
     let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
-    let provider = current_provider(&app, &db).await?;
+    let provider = current_provider(&db).await?;
     let structured = provider.extract_income_doc(&bytes, &mime_type).await?;
     Ok(structured.into())
 }
 
+/// Unified auto-detect path. The provider classifies the document as
+/// expense or income and extracts the union of fields in one shot.
+/// The frontend uses this to skip the receipt-vs-income choice that
+/// older entry points required.
 #[tauri::command]
-pub async fn ocr_set_api_key(
+pub async fn scan_extract_auto(
     app: AppHandle,
-    provider: String,
-    api_key: String,
-) -> RpcResult<()> {
-    if provider.trim().is_empty() {
-        return Err(RpcError::Validation("provider is empty".into()));
-    }
-    if api_key.trim().is_empty() {
-        return Err(RpcError::Validation("apiKey is empty".into()));
-    }
-    set_api_key(&app, &provider, &api_key).await?;
-    Ok(())
+    db: State<'_, Db>,
+    attachment_id: String,
+) -> RpcResult<ScannedDocumentDto> {
+    let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
+    let provider = current_provider(&db).await?;
+    let structured = provider.extract_document(&bytes, &mime_type).await?;
+    Ok(structured.into())
 }

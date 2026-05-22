@@ -291,8 +291,24 @@ export interface InsightPeriodInput {
 
 // ---------- Settings ----------
 
-export type AiProvider = "anthropic" | "openai" | "off";
-export type OcrProvider = "google" | "mindee" | "textract" | "off";
+/**
+ * AI insight provider.
+ *  - `"claudeCode"` — generates insights by shelling out to the user's
+ *    local `claude` CLI.
+ *  - `"off"` — AI disabled; `insight_generate` rejects with
+ *    `NotConfigured`.
+ *  - `"stub"` — undocumented, used by tests.
+ */
+export type AiProvider = "claudeCode" | "off" | "stub";
+/**
+ * Scan provider.
+ *  - `"claudeCode"` — shells out to the user's local `claude` CLI.
+ *  - `"off"` — scanning disabled; the extract commands reject with
+ *    `NotConfigured`.
+ *  - `"stub"` — undocumented, used by E2E tests to exercise the
+ *    review flow without spawning a subprocess.
+ */
+export type OcrProvider = "claudeCode" | "off" | "stub";
 export type ThemePref = "system" | "light" | "dark";
 
 export interface Settings {
@@ -305,6 +321,13 @@ export interface Settings {
     enabled: boolean;
     provider: OcrProvider;
   };
+  /**
+   * Optional override path to the `claude` CLI binary. Shared between
+   * the AI insights pipeline and the scanner — both shell out to the
+   * same binary. `null` means "auto-discover at use time": the Rust
+   * side tries common install paths, then `which claude`.
+   */
+  claudeBinaryPath: string | null;
   ui: {
     theme: ThemePref;
     lastFilter: TransactionFilter | null;
@@ -321,6 +344,7 @@ export interface Settings {
 export type SettingsPatch = {
   ai?: Partial<Settings["ai"]>;
   ocr?: Partial<Settings["ocr"]>;
+  claudeBinaryPath?: string | null;
   ui?: Partial<Settings["ui"]>;
   privacy?: Partial<Settings["privacy"]>;
 };
@@ -351,6 +375,30 @@ export interface StructuredIncomeDoc {
   date: string | null;
   reference: string | null;
   suggestedCategoryId: string | null;
+}
+
+/**
+ * Unified shape from the auto-detect extractor (`scan_extract_auto`).
+ * Carries both the classification (`kind`) and the union of fields
+ * from receipts + income docs. The review screen uses `kind` as the
+ * default but lets the user override.
+ */
+export interface ScannedDocument {
+  kind: TransactionKind;
+  /** Merchant for expense, payer / issuer for income. */
+  title: string | null;
+  amountCents: number | null;
+  currency: string | null;
+  /** YYYY-MM-DD */
+  date: string | null;
+  /** Expense only. */
+  taxCents: number | null;
+  /** Income only — invoice / payslip number. */
+  reference: string | null;
+  /** Expense only. */
+  lineItems: ReceiptLineItem[] | null;
+  /** Model's self-reported confidence in the classification + fields. */
+  confidence: "high" | "medium" | "low" | null;
 }
 
 // ---------- Health ----------

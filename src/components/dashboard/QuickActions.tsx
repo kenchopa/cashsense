@@ -1,21 +1,22 @@
 /**
- * <QuickActions /> — 2x2 grid of primary actions on the dashboard.
+ * <QuickActions /> — primary actions on the dashboard.
  *
- * On md+ we expand the grid to a single 4-column row. Icons are reused
- * from `@/components/layout/icons.tsx`; we picked `TrendingUpIcon`,
- * `TrendingDownIcon` and `CameraIcon` (plus `FileTextIcon` for "scan
- * income document") to stay consistent with the bottom-nav language.
+ * On md+ we expand the grid to a single row. Icons are reused from
+ * `@/components/layout/icons.tsx`. Scanning uses the auto-detect path
+ * (Claude classifies expense vs. income), so there's a single "Scan
+ * document" entry rather than separate receipt/income buttons.
  */
 
+import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ReactNode } from "react";
 
 import {
   CameraIcon,
-  FileTextIcon,
   TrendingDownIcon,
   TrendingUpIcon,
 } from "@/components/layout/icons";
+import { isMobilePlatform } from "@/lib/platform";
 
 interface ActionDef {
   label: string;
@@ -38,21 +39,25 @@ const ACTIONS: ActionDef[] = [
     testId: "quick-add-expense",
   },
   {
-    label: "Scan receipt",
-    to: "/scan?mode=expense",
+    label: "Scan document",
+    to: "/scan",
     icon: <CameraIcon className="h-6 w-6 text-[var(--fg)]" />,
-    testId: "quick-scan-receipt",
-  },
-  {
-    label: "Scan income document",
-    to: "/scan?mode=income",
-    icon: <FileTextIcon className="h-6 w-6 text-[var(--fg)]" />,
-    testId: "quick-scan-income",
+    testId: "quick-scan-document",
   },
 ];
 
 export function QuickActions() {
   const navigate = useNavigate();
+  // Scanner needs subprocess execution, which isn't available on iOS /
+  // Android. Drop the scan buttons on mobile so users don't tap dead
+  // entry points. See `src/lib/platform.ts`.
+  const actions = useMemo(
+    () =>
+      isMobilePlatform()
+        ? ACTIONS.filter((a) => !a.to.startsWith("/scan"))
+        : ACTIONS,
+    [],
+  );
 
   return (
     <section
@@ -60,7 +65,7 @@ export function QuickActions() {
       className="grid grid-cols-2 gap-3 md:grid-cols-4"
       data-testid="quick-actions"
     >
-      {ACTIONS.map((action) => (
+      {actions.map((action) => (
         <button
           key={action.label}
           type="button"

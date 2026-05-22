@@ -1,9 +1,10 @@
-//! Deterministic stub provider used when no real OCR is configured.
+//! Deterministic stub provider used for tests / E2E flows.
 //!
-//! This is wired by `provider::current_provider` whenever the user's
-//! settings say `ocr.provider = "off"` OR no API key is stored for the
-//! selected provider. Returning a fake-but-realistic receipt lets the
-//! review-screen flow be exercised end-to-end without a key.
+//! Wired by `provider::current_provider` only when the user sets
+//! `ocr.provider = "stub"` — an undocumented value that exists so the
+//! review-screen flow can be exercised end-to-end without Claude Code
+//! installed. Real users see this path through the `"claudeCode"`
+//! provider.
 //!
 //! IMPORTANT: a stub result is still subject to PRD §8.4 — the frontend
 //! must NEVER auto-save it. The mandatory review gate in
@@ -12,7 +13,10 @@
 use async_trait::async_trait;
 use chrono::Local;
 
-use super::types::{ReceiptLineItem, StructuredIncomeDoc, StructuredReceipt};
+use super::types::{
+    ReceiptLineItem, ScanConfidence, ScannedDocument, ScannedKind, StructuredIncomeDoc,
+    StructuredReceipt,
+};
 use super::{ScanError, ScanProvider};
 
 #[derive(Debug, Default, Clone)]
@@ -62,6 +66,29 @@ impl ScanProvider for StubProvider {
             date: Some(today),
             reference: Some("PAYSLIP-0001".to_string()),
             suggested_category_id: None,
+        })
+    }
+
+    async fn extract_document(
+        &self,
+        _bytes: &[u8],
+        _mime_type: &str,
+    ) -> Result<ScannedDocument, ScanError> {
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        Ok(ScannedDocument {
+            kind: ScannedKind::Expense,
+            title: Some("Local Bakery".to_string()),
+            amount_cents: Some(8_750),
+            currency: Some("EUR".to_string()),
+            date: Some(today),
+            tax_cents: Some(570),
+            reference: None,
+            line_items: Some(vec![ReceiptLineItem {
+                description: "Bread".to_string(),
+                total_cents: 350,
+                quantity: Some(1.0),
+            }]),
+            confidence: Some(ScanConfidence::High),
         })
     }
 }

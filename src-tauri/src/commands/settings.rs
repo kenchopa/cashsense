@@ -28,6 +28,10 @@ fn default_settings() -> Value {
             "enabled": false,
             "provider": "off"
         },
+        // Top-level: both AI insights and scanning use the same local
+        // `claude` CLI, so the binary path is global rather than nested
+        // under `ocr`. `null` means "auto-discover at use time".
+        "claudeBinaryPath": null,
         "ui": {
             "theme": "system",
             "lastFilter": null,
@@ -72,6 +76,89 @@ fn enforce_privacy_invariants(v: &mut Value) {
     }
 }
 
+/// Migrate legacy OCR provider values to the current taxonomy.
+///
+/// Pre-Claude-Code builds let users pick `mindee`/`google`/`textract`.
+/// Those identifiers are gone now — `current_provider` would reject
+/// them as "unknown scan provider". We rewrite any unrecognised value
+/// to `"off"` (and force `enabled: false`) on every read so existing
+/// users land in a valid state and can re-enable Claude Code from the
+/// Scanning section.
+fn migrate_legacy_ocr_provider(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let ocr = obj
+        .entry("ocr".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(o) = ocr.as_object_mut() else { return };
+    let needs_migration = match o.get("provider").and_then(|x| x.as_str()) {
+        Some("claudeCode") | Some("off") | Some("stub") => false,
+        _ => true,
+    };
+    if needs_migration {
+        o.insert("provider".to_string(), Value::String("off".into()));
+        o.insert("enabled".to_string(), Value::Bool(false));
+    }
+}
+
+/// Migrate legacy AI provider values to the current taxonomy.
+///
+/// Pre-Claude-Code builds shipped `"anthropic"` / `"openai"` (direct
+/// API calls with stored API keys). We rewrite those to `"off"` so
+/// the user lands in a valid state and can re-enable Claude Code from
+/// the AI section. Disabled implicitly (`enabled: false`) because the
+/// old direct-API path no longer exists.
+fn migrate_legacy_ai_provider(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let ai = obj
+        .entry("ai".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(a) = ai.as_object_mut() else { return };
+    let needs_migration = match a.get("provider").and_then(|x| x.as_str()) {
+        Some("claudeCode") | Some("off") | Some("stub") => false,
+        _ => true,
+    };
+    if needs_migration {
+        a.insert("provider".to_string(), Value::String("off".into()));
+        a.insert("enabled".to_string(), Value::Bool(false));
+    }
+}
+
+/// Migrate the binary-path setting from the legacy nested location
+/// (`ocr.claudeBinaryPath`) to the new top-level `claudeBinaryPath`.
+/// Both AI and scan now share this single field. If the top-level
+/// field is missing we copy the legacy value across, then null out
+/// the old field so the JSON stays tidy on subsequent writes.
+fn migrate_claude_binary_path(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+
+    // Read legacy value if the top-level field is missing or null.
+    let top_missing_or_null = matches!(
+        obj.get("claudeBinaryPath"),
+        None | Some(Value::Null),
+    );
+    if top_missing_or_null {
+        let legacy = obj
+            .get("ocr")
+            .and_then(|o| o.get("claudeBinaryPath"))
+            .cloned();
+        match legacy {
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                obj.insert("claudeBinaryPath".to_string(), Value::String(s));
+            }
+            _ => {
+                obj.entry("claudeBinaryPath".to_string())
+                    .or_insert(Value::Null);
+            }
+        }
+    }
+
+    // Strip the legacy nested field if present so we don't end up
+    // with two sources of truth.
+    if let Some(ocr) = obj.get_mut("ocr").and_then(|x| x.as_object_mut()) {
+        ocr.remove("claudeBinaryPath");
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
@@ -92,6 +179,9 @@ pub async fn settings_get(db: State<'_, Db>) -> RpcResult<Value> {
         deep_merge(&mut merged, stored);
     }
     enforce_privacy_invariants(&mut merged);
+    migrate_legacy_ocr_provider(&mut merged);
+    migrate_legacy_ai_provider(&mut merged);
+    migrate_claude_binary_path(&mut merged);
     Ok(merged)
 }
 
@@ -140,10 +230,90 @@ mod tests {
     }
 
     #[test]
+    fn migrate_legacy_ocr_provider_rewrites_unknown_to_off() {
+        let mut v = json!({ "ocr": { "enabled": true, "provider": "mindee" } });
+        migrate_legacy_ocr_provider(&mut v);
+        assert_eq!(v["ocr"]["provider"], "off");
+        assert_eq!(v["ocr"]["enabled"], false);
+    }
+
+    #[test]
+    fn migrate_legacy_ocr_provider_leaves_claude_code_alone() {
+        let mut v = json!({
+            "ocr": {
+                "enabled": true,
+                "provider": "claudeCode"
+            }
+        });
+        migrate_legacy_ocr_provider(&mut v);
+        assert_eq!(v["ocr"]["provider"], "claudeCode");
+        assert_eq!(v["ocr"]["enabled"], true);
+    }
+
+    #[test]
+    fn migrate_legacy_ai_provider_rewrites_anthropic_to_off() {
+        let mut v = json!({ "ai": { "enabled": true, "provider": "anthropic" } });
+        migrate_legacy_ai_provider(&mut v);
+        assert_eq!(v["ai"]["provider"], "off");
+        assert_eq!(v["ai"]["enabled"], false);
+    }
+
+    #[test]
+    fn migrate_legacy_ai_provider_rewrites_openai_to_off() {
+        let mut v = json!({ "ai": { "enabled": true, "provider": "openai" } });
+        migrate_legacy_ai_provider(&mut v);
+        assert_eq!(v["ai"]["provider"], "off");
+        assert_eq!(v["ai"]["enabled"], false);
+    }
+
+    #[test]
+    fn migrate_legacy_ai_provider_leaves_claude_code_alone() {
+        let mut v = json!({ "ai": { "enabled": true, "provider": "claudeCode" } });
+        migrate_legacy_ai_provider(&mut v);
+        assert_eq!(v["ai"]["provider"], "claudeCode");
+        assert_eq!(v["ai"]["enabled"], true);
+    }
+
+    #[test]
+    fn migrate_claude_binary_path_promotes_legacy_nested_value() {
+        let mut v = json!({
+            "ocr": {
+                "enabled": true,
+                "provider": "claudeCode",
+                "claudeBinaryPath": "/opt/homebrew/bin/claude"
+            }
+        });
+        migrate_claude_binary_path(&mut v);
+        // Top-level field gets populated from the legacy nested one.
+        assert_eq!(v["claudeBinaryPath"], "/opt/homebrew/bin/claude");
+        // Legacy field is stripped to avoid two sources of truth.
+        assert!(v["ocr"].get("claudeBinaryPath").is_none());
+    }
+
+    #[test]
+    fn migrate_claude_binary_path_preserves_top_level_value() {
+        let mut v = json!({
+            "claudeBinaryPath": "/usr/local/bin/claude",
+            "ocr": { "claudeBinaryPath": "/should/be/ignored" }
+        });
+        migrate_claude_binary_path(&mut v);
+        assert_eq!(v["claudeBinaryPath"], "/usr/local/bin/claude");
+        assert!(v["ocr"].get("claudeBinaryPath").is_none());
+    }
+
+    #[test]
+    fn migrate_claude_binary_path_fills_null_when_neither_set() {
+        let mut v = json!({ "ocr": { "provider": "off" } });
+        migrate_claude_binary_path(&mut v);
+        assert!(v["claudeBinaryPath"].is_null());
+    }
+
+    #[test]
     fn default_settings_have_expected_keys() {
         let v = default_settings();
         assert_eq!(v["ai"]["enabled"], false);
         assert_eq!(v["ocr"]["provider"], "off");
+        assert!(v["claudeBinaryPath"].is_null());
         assert_eq!(v["ui"]["theme"], "system");
         assert_eq!(v["privacy"]["sendNotesToAi"], false);
     }

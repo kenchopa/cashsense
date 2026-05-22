@@ -65,7 +65,7 @@ pub async fn scan_extract_receipt(
     attachment_id: String,
 ) -> RpcResult<StructuredReceiptDto> {
     let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
-    let provider = current_provider(&db).await?;
+    let provider = current_provider(&app, &db).await?;
     let structured = provider.extract_receipt(&bytes, &mime_type).await?;
     Ok(structured.into())
 }
@@ -80,7 +80,7 @@ pub async fn scan_extract_income_doc(
     attachment_id: String,
 ) -> RpcResult<StructuredIncomeDocDto> {
     let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
-    let provider = current_provider(&db).await?;
+    let provider = current_provider(&app, &db).await?;
     let structured = provider.extract_income_doc(&bytes, &mime_type).await?;
     Ok(structured.into())
 }
@@ -96,7 +96,7 @@ pub async fn scan_extract_auto(
     attachment_id: String,
 ) -> RpcResult<ScannedDocumentDto> {
     let (bytes, mime_type) = load_attachment_bytes(&app, &db, &attachment_id).await?;
-    let provider = current_provider(&db).await?;
+    let provider = current_provider(&app, &db).await?;
     let structured = provider.extract_document(&bytes, &mime_type).await?;
     Ok(structured.into())
 }

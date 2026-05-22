@@ -1,25 +1,119 @@
-//! AI provider selection.
+//! AI provider selection + API-key storage.
 //!
-//! Reads `settings.ai.enabled` + `settings.ai.provider` + the optional
-//! `settings.claudeBinaryPath` (shared with scanning) from
-//! `users.settings_json` and returns a boxed [`InsightProvider`].
+//! Three concrete providers, picked by `settings.ai.provider`:
+//!   - `"claudeCode"` — local Claude Code CLI; no API key.
+//!   - `"anthropic"` — Anthropic Messages API; needs an API key.
+//!   - `"openai"` — OpenAI Chat Completions API; needs an API key.
+//!   - `"stub"` — deterministic fake, for tests / dev work.
+//!   - `"off"` (or unrecognised) — disabled.
 //!
-//! There are no API keys to manage: the user's local Claude Code
-//! install is the credential. The `"claudeCode"` branch instantiates
-//! [`ClaudeCodeInsightProvider`]; `"stub"` (undocumented) returns the
-//! deterministic stub for tests; everything else is `NotConfigured`.
+//! API keys for the HTTP-based providers live in
+//! `<app_data_dir>/secrets/ai.json` with file mode `0600` on Unix. The
+//! `set_api_key` helper writes the key but there is no getter exposed
+//! to the frontend on purpose — keys are read only from inside this
+//! module. Switching back to / out of `claudeCode` does not delete
+//! previously-stored API keys; they sit dormant until the user picks
+//! that provider again.
+//!
+//! Falls back to [`StubProvider`] when an HTTP provider is selected
+//! without a stored API key, so dev work and tests still run
+//! end-to-end (consistent with the scanner pipeline).
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+use super::anthropic::AnthropicProvider;
 use super::claude_code::ClaudeCodeInsightProvider;
 use super::error::AiError;
+use super::openai::OpenAiProvider;
 use super::stub::StubProvider;
 use super::InsightProvider;
 use crate::db::{Db, LOCAL_USER_ID};
 use crate::repo;
+
+const SECRETS_FILENAME: &str = "ai.json";
+
+fn secrets_path(app: &AppHandle) -> Result<PathBuf, AiError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AiError::Internal(format!("app data dir: {e}")))?
+        .join("secrets");
+    Ok(dir.join(SECRETS_FILENAME))
+}
+
+async fn ensure_dir(path: &Path) -> Result<(), AiError> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AiError::Internal(format!("create secrets dir: {e}")))?;
+    }
+    Ok(())
+}
+
+async fn load_keys(app: &AppHandle) -> Result<BTreeMap<String, String>, AiError> {
+    let path = secrets_path(app)?;
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let v: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| AiError::Internal(format!("secrets file is not JSON: {e}")))?;
+            let mut out = BTreeMap::new();
+            if let Some(map) = v.as_object() {
+                for (k, val) in map {
+                    if let Some(s) = val.as_str() {
+                        out.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(AiError::Internal(format!("read secrets: {e}"))),
+    }
+}
+
+async fn write_keys(app: &AppHandle, keys: &BTreeMap<String, String>) -> Result<(), AiError> {
+    let path = secrets_path(app)?;
+    ensure_dir(&path).await?;
+    let payload = serde_json::to_vec_pretty(keys)
+        .map_err(|e| AiError::Internal(format!("serialise secrets: {e}")))?;
+    tokio::fs::write(&path, &payload)
+        .await
+        .map_err(|e| AiError::Internal(format!("write secrets: {e}")))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o600);
+        if let Err(e) = std::fs::set_permissions(&path, perms) {
+            return Err(AiError::Internal(format!("chmod secrets: {e}")));
+        }
+    }
+    Ok(())
+}
+
+pub async fn set_api_key(
+    app: &AppHandle,
+    provider: &str,
+    api_key: &str,
+) -> Result<(), AiError> {
+    if provider.is_empty() {
+        return Err(AiError::NotConfigured("provider is empty".into()));
+    }
+    if api_key.is_empty() {
+        return Err(AiError::NotConfigured("api key is empty".into()));
+    }
+    let mut keys = load_keys(app).await?;
+    keys.insert(provider.to_string(), api_key.to_string());
+    write_keys(app, &keys).await
+}
+
+pub async fn get_api_key(app: &AppHandle, provider: &str) -> Result<Option<String>, AiError> {
+    Ok(load_keys(app).await?.get(provider).cloned())
+}
 
 /// Look up the AI provider + enabled flag from `users.settings_json`.
 async fn read_settings(db: &State<'_, Db>) -> Result<(String, bool), AiError> {
@@ -51,10 +145,9 @@ async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, 
     }
     let v: Value = serde_json::from_str(&user.settings_json).unwrap_or(Value::Null);
     // Top-level `claudeBinaryPath` is the current location; the legacy
-    // `/ocr/claudeBinaryPath` is migrated to it on read (see
-    // `commands::settings::migrate_claude_binary_path`). We still check
-    // the legacy slot as a final fallback so a settings_set call that
-    // hasn't run yet doesn't break AI on the first launch after upgrade.
+    // `/ocr/claudeBinaryPath` is migrated to it on read. We still
+    // check the legacy slot as a final fallback so a settings_set call
+    // that hasn't run yet doesn't break things on first launch.
     let path = v
         .pointer("/claudeBinaryPath")
         .and_then(|x| x.as_str())
@@ -66,11 +159,16 @@ async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, 
 
 /// Resolve the active AI provider.
 ///
-/// Returns `NotConfigured` when AI is disabled or the provider is
-/// unknown / `"off"`. Legacy values (`"anthropic"`, `"openai"`) land in
-/// the same `NotConfigured` branch; the settings_get migrate path
-/// rewrites them to `"off"` on the next read.
+/// Returns `NotConfigured` when AI is disabled (`ai.enabled = false`).
+/// When enabled, picks the provider implementation:
+///   - `claudeCode` → [`ClaudeCodeInsightProvider`] (no key).
+///   - `anthropic` / `openai` → the matching HTTP provider with the
+///     stored key, OR [`StubProvider`] when the key is missing so the
+///     UI flow still works end-to-end.
+///   - `stub` → [`StubProvider`].
+///   - any other value → `NotConfigured`.
 pub async fn current_provider(
+    app: &AppHandle,
     db: &State<'_, Db>,
 ) -> Result<Box<dyn InsightProvider>, AiError> {
     let (provider, enabled) = read_settings(db).await?;
@@ -84,9 +182,23 @@ pub async fn current_provider(
             let binary = read_claude_binary_path(db).await?;
             Ok(Box::new(ClaudeCodeInsightProvider::new(binary)))
         }
+        "anthropic" => {
+            let key = get_api_key(app, "anthropic").await?;
+            match key {
+                Some(k) if !k.is_empty() => Ok(Box::new(AnthropicProvider::new(k))),
+                _ => Ok(Box::new(StubProvider)),
+            }
+        }
+        "openai" => {
+            let key = get_api_key(app, "openai").await?;
+            match key {
+                Some(k) if !k.is_empty() => Ok(Box::new(OpenAiProvider::new(k))),
+                _ => Ok(Box::new(StubProvider)),
+            }
+        }
         "stub" => Ok(Box::new(StubProvider)),
-        _ => Err(AiError::NotConfigured(
-            "AI provider is off — pick Claude Code in Settings.".into(),
-        )),
+        other => Err(AiError::NotConfigured(format!(
+            "unknown AI provider '{other}'"
+        ))),
     }
 }

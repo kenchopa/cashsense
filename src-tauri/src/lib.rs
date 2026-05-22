@@ -24,10 +24,12 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        // Both AI insights and scanning use the user's local `claude`
-        // CLI (Claude Code), so there's no API key storage in this app
-        // anymore. The shared subprocess plumbing lives in
-        // `crate::claude_cli`.
+        // AI supports three providers: the local Claude Code CLI
+        // (no key), Anthropic Messages API, and OpenAI Chat
+        // Completions. API keys for the HTTP providers live in
+        // <app_data>/secrets/ai.json with chmod 0600 (Unix).
+        // Scanning uses the local CLI too — see crate::claude_cli for
+        // shared subprocess plumbing.
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -62,6 +64,7 @@ pub fn run() {
             commands::attachments::read_picked_file,
             commands::insights::insight_generate,
             commands::insights::insight_get_cached,
+            commands::insights::ai_set_api_key,
             commands::settings::settings_get,
             commands::settings::settings_set,
             commands::recurring::recurring_list_active,

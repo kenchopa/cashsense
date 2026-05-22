@@ -22,10 +22,9 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::types::{
-    ReceiptLineItem, ScanConfidence, ScannedDocument, ScannedKind, StructuredIncomeDoc,
-    StructuredReceipt,
-};
+use super::mappers::{document_from_value, income_doc_from_value, receipt_from_value};
+use super::prompts;
+use super::types::{ScannedDocument, StructuredIncomeDoc, StructuredReceipt};
 use super::{ScanError, ScanProvider};
 use crate::claude_cli::{self, ClaudeCliError, RunOptions};
 
@@ -119,191 +118,51 @@ fn write_temp(bytes: &[u8], mime_type: &str) -> Result<tempfile::NamedTempFile, 
 }
 
 fn receipt_prompt(image_path: &Path) -> String {
-    let schema = r#"{
-  "merchant": string | null,
-  "totalCents": integer | null,
-  "currency": string | null,
-  "date": string | null,
-  "taxCents": integer | null,
-  "lineItems": [
-    { "description": string, "totalCents": integer, "quantity": number | null }
-  ] | null
-}"#;
     format!(
         "Extract structured data from the receipt image at this path:\n\
 {path}\n\n\
 Use the Read tool to view the image, then output a SINGLE JSON object \
-matching this schema EXACTLY. Do not include prose, markdown fences, \
-comments, or any text outside the JSON object.\n\n\
+matching this schema EXACTLY:\n\n\
 {schema}\n\n\
-Rules:\n\
-- If a field is not visible or unclear, use null. Do NOT invent values.\n\
-- Convert all monetary amounts to integer minor units (e.g. 12.34 EUR -> 1234).\n\
-- Currency must be the 3-letter ISO-4217 code (e.g. EUR, USD, GBP).\n\
-- date is YYYY-MM-DD.\n\
-- Output the JSON object and nothing else.",
+{rules}",
         path = image_path.display(),
+        schema = prompts::RECEIPT_SCHEMA,
+        rules = prompts::RECEIPT_RULES,
     )
 }
 
 fn auto_prompt(image_path: &Path) -> String {
-    let schema = r#"{
-  "kind": "expense" | "income",
-  "title": string | null,
-  "amountCents": integer | null,
-  "currency": string | null,
-  "date": string | null,
-  "taxCents": integer | null,
-  "reference": string | null,
-  "lineItems": [
-    { "description": string, "totalCents": integer, "quantity": number | null }
-  ] | null,
-  "confidence": "high" | "medium" | "low"
-}"#;
     format!(
-        "Classify this document as either:\n\
-- \"expense\" (a receipt, bill, or invoice the user PAID), or\n\
-- \"income\" (a payslip, freelance invoice the user ISSUED, deposit notice, \
-or other proof of money received).\n\n\
-Then extract the structured fields from the image at this path:\n\
+        "Classify the document at this path:\n\
 {path}\n\n\
-Use the Read tool to view the image, then output a SINGLE JSON object \
-matching this schema EXACTLY. Do not include prose, markdown fences, \
-comments, or any text outside the JSON object.\n\n\
+Use the Read tool to view the image. {preamble}\n\n\
 {schema}\n\n\
-Rules:\n\
-- title = merchant name for expense, payer / issuer name for income.\n\
-- taxCents and lineItems are expense-only; set to null for income.\n\
-- reference is income-only (invoice / payslip number); set to null for expense.\n\
-- If a field is not visible or unclear, use null. Do NOT invent values.\n\
-- Convert all monetary amounts to integer minor units (e.g. 12.34 EUR -> 1234).\n\
-- Currency must be the 3-letter ISO-4217 code (e.g. EUR, USD, GBP).\n\
-- date is YYYY-MM-DD.\n\
-- confidence reflects how confident you are in BOTH the classification \
-and the fields combined (\"low\" if the image is blurry or partial).\n\
-- Output the JSON object and nothing else.",
+{rules}",
         path = image_path.display(),
+        preamble = prompts::AUTO_CLASSIFY_PREAMBLE,
+        schema = prompts::AUTO_SCHEMA,
+        rules = prompts::AUTO_RULES,
     )
 }
 
 fn income_doc_prompt(image_path: &Path) -> String {
-    let schema = r#"{
-  "source": string | null,
-  "amountCents": integer | null,
-  "currency": string | null,
-  "date": string | null,
-  "reference": string | null
-}"#;
     format!(
-        "Extract structured data from the income document (payslip, invoice, \
-freelance bill) image at this path:\n\
+        "Extract structured data from the income document image at this path:\n\
 {path}\n\n\
 Use the Read tool to view the image, then output a SINGLE JSON object \
-matching this schema EXACTLY. Do not include prose, markdown fences, \
-comments, or any text outside the JSON object.\n\n\
+matching this schema EXACTLY:\n\n\
 {schema}\n\n\
-Rules:\n\
-- source = payer / issuer name.\n\
-- reference = invoice or payslip number, if any.\n\
-- If a field is not visible or unclear, use null. Do NOT invent values.\n\
-- Convert amounts to integer minor units (e.g. 1234.56 -> 123456).\n\
-- Currency must be the 3-letter ISO-4217 code.\n\
-- date is YYYY-MM-DD.\n\
-- Output the JSON object and nothing else.",
+{rules}",
         path = image_path.display(),
+        schema = prompts::INCOME_DOC_SCHEMA,
+        rules = prompts::INCOME_DOC_RULES,
     )
-}
-
-fn receipt_from_value(v: Value) -> Result<StructuredReceipt, ScanError> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| ScanError::Parse("receipt JSON is not an object".into()))?;
-
-    let line_items = obj.get("lineItems").and_then(|x| x.as_array()).map(|arr| {
-        arr.iter()
-            .filter_map(|item| {
-                let o = item.as_object()?;
-                Some(ReceiptLineItem {
-                    description: o.get("description")?.as_str()?.to_string(),
-                    total_cents: o.get("totalCents")?.as_i64()?,
-                    quantity: o.get("quantity").and_then(|q| q.as_f64()),
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-
-    Ok(StructuredReceipt {
-        merchant: obj.get("merchant").and_then(|x| x.as_str()).map(String::from),
-        total_cents: obj.get("totalCents").and_then(|x| x.as_i64()),
-        currency: obj.get("currency").and_then(|x| x.as_str()).map(String::from),
-        date: obj.get("date").and_then(|x| x.as_str()).map(String::from),
-        tax_cents: obj.get("taxCents").and_then(|x| x.as_i64()),
-        suggested_category_id: None,
-        line_items,
-    })
-}
-
-fn income_doc_from_value(v: Value) -> Result<StructuredIncomeDoc, ScanError> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| ScanError::Parse("income doc JSON is not an object".into()))?;
-
-    Ok(StructuredIncomeDoc {
-        source: obj.get("source").and_then(|x| x.as_str()).map(String::from),
-        amount_cents: obj.get("amountCents").and_then(|x| x.as_i64()),
-        currency: obj.get("currency").and_then(|x| x.as_str()).map(String::from),
-        date: obj.get("date").and_then(|x| x.as_str()).map(String::from),
-        reference: obj.get("reference").and_then(|x| x.as_str()).map(String::from),
-        suggested_category_id: None,
-    })
-}
-
-fn document_from_value(v: Value) -> Result<ScannedDocument, ScanError> {
-    let obj = v
-        .as_object()
-        .ok_or_else(|| ScanError::Parse("auto-detect JSON is not an object".into()))?;
-
-    // If the model gave us anything other than expense/income, default
-    // to expense — the review screen lets the user flip it. We prefer
-    // a usable-with-an-override result over a hard error.
-    let kind = obj
-        .get("kind")
-        .and_then(|x| x.as_str())
-        .and_then(ScannedKind::parse)
-        .unwrap_or(ScannedKind::Expense);
-
-    let line_items = obj.get("lineItems").and_then(|x| x.as_array()).map(|arr| {
-        arr.iter()
-            .filter_map(|item| {
-                let o = item.as_object()?;
-                Some(ReceiptLineItem {
-                    description: o.get("description")?.as_str()?.to_string(),
-                    total_cents: o.get("totalCents")?.as_i64()?,
-                    quantity: o.get("quantity").and_then(|q| q.as_f64()),
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-
-    Ok(ScannedDocument {
-        kind,
-        title: obj.get("title").and_then(|x| x.as_str()).map(String::from),
-        amount_cents: obj.get("amountCents").and_then(|x| x.as_i64()),
-        currency: obj.get("currency").and_then(|x| x.as_str()).map(String::from),
-        date: obj.get("date").and_then(|x| x.as_str()).map(String::from),
-        tax_cents: obj.get("taxCents").and_then(|x| x.as_i64()),
-        reference: obj.get("reference").and_then(|x| x.as_str()).map(String::from),
-        line_items,
-        confidence: obj
-            .get("confidence")
-            .and_then(|x| x.as_str())
-            .and_then(ScanConfidence::parse),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::types::{ScanConfidence, ScannedKind};
 
     #[test]
     fn receipt_from_value_maps_all_fields() {

@@ -12,8 +12,12 @@
 //! installed, but **never** auto-saved: every code path still routes
 //! through the mandatory review screen on the frontend (PRD §8.4).
 
+pub mod anthropic;
 pub mod claude_code;
 pub mod error;
+pub mod mappers;
+pub mod openai;
+pub mod prompts;
 pub mod provider;
 pub mod stub;
 pub mod types;

@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 
+import { AiProviderSettings } from "@/components/settings/AiProviderSettings";
 import { AISettings } from "@/components/settings/AISettings";
 import { CategoryManager } from "@/components/settings/CategoryManager";
 import { OcrSettings } from "@/components/settings/OcrSettings";
@@ -53,10 +54,13 @@ export function SettingsScreen() {
         </p>
       </section>
 
-      <OcrSettings />
+      {/* Shared AI provider + credentials. Configured once; used by
+          both AI feedback and Scanning below. */}
+      <AiProviderSettings />
 
-      {/* Task 13: AI feedback section (provider, API key, disclosure). */}
       <AISettings />
+
+      <OcrSettings />
 
       <Sheet
         open={recurringOpen}

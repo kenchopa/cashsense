@@ -294,32 +294,40 @@ export interface InsightPeriodInput {
 /**
  * AI insight provider.
  *  - `"claudeCode"` — generates insights by shelling out to the user's
- *    local `claude` CLI.
+ *    local `claude` CLI. No API key needed.
+ *  - `"anthropic"` — Anthropic Messages API; needs an API key.
+ *  - `"openai"` — OpenAI Chat Completions API; needs an API key.
  *  - `"off"` — AI disabled; `insight_generate` rejects with
  *    `NotConfigured`.
  *  - `"stub"` — undocumented, used by tests.
  */
-export type AiProvider = "claudeCode" | "off" | "stub";
-/**
- * Scan provider.
- *  - `"claudeCode"` — shells out to the user's local `claude` CLI.
- *  - `"off"` — scanning disabled; the extract commands reject with
- *    `NotConfigured`.
- *  - `"stub"` — undocumented, used by E2E tests to exercise the
- *    review flow without spawning a subprocess.
- */
-export type OcrProvider = "claudeCode" | "off" | "stub";
+export type AiProvider =
+  | "claudeCode"
+  | "anthropic"
+  | "openai"
+  | "off"
+  | "stub";
 export type ThemePref = "system" | "light" | "dark";
 
 export interface Settings {
+  /**
+   * Shared AI configuration. `provider` drives BOTH the insight
+   * pipeline and the scanner — pick once, both features use the same
+   * model + API key. `enabled` is the feature flag for AI feedback
+   * (the dashboard insight card); the scanner has its own flag under
+   * `ocr.enabled`.
+   */
   ai: {
     enabled: boolean;
     provider: AiProvider;
     lastInsightAt: string | null;
   };
+  /**
+   * Scanner feature flag. The provider used to scan is read from
+   * `ai.provider` — there's no separate provider setting here anymore.
+   */
   ocr: {
     enabled: boolean;
-    provider: OcrProvider;
   };
   /**
    * Optional override path to the `claude` CLI binary. Shared between

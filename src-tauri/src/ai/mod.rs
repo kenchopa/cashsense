@@ -22,8 +22,10 @@
 //! `claude` CLI does not change this contract — it only changes the
 //! transport.
 
+pub mod anthropic;
 pub mod claude_code;
 pub mod error;
+pub mod openai;
 pub mod provider;
 pub mod stub;
 pub mod types;

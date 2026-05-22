@@ -37,7 +37,7 @@ describe("useSettingsStore", () => {
   it("load() replaces value with the server response", async () => {
     const server: Settings = {
       ai: { enabled: true, provider: "claudeCode", lastInsightAt: null },
-      ocr: { enabled: false, provider: "off" },
+      ocr: { enabled: false },
       claudeBinaryPath: null,
       ui: { theme: "dark", lastFilter: null, lastOverviewTab: "month" },
       privacy: { sendNotesToAi: false },

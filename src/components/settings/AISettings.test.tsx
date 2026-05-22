@@ -1,18 +1,18 @@
 /**
- * Tests for <AISettings />.
+ * Tests for the simplified <AISettings />.
  *
- * AI feedback now runs through the local Claude Code CLI — there's no
- * API key flow anymore. The toggle flips `ai.enabled` + `ai.provider`
- * together (off ↔ claudeCode), the Test button generates an insight,
- * and the disclosure sheet shows what aggregates leave the app.
+ * The provider dropdown + API key form now live in
+ * <AiProviderSettings /> (its own test file). This component just
+ * exposes:
+ *   - Enable / disable toggle for the AI feedback feature flag.
+ *   - "What we send" disclosure sheet.
+ *   - Test button (calls insights.generate when enabled).
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AiInsight, Settings, SettingsPatch } from "@/lib/db-types";
-
-// ----- Store mocks -----
 
 const patchMock = vi.fn();
 
@@ -28,14 +28,11 @@ let settingsState: {
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: Object.assign(
     (selector: (s: unknown) => unknown) => selector(settingsState),
-    {
-      getState: () => settingsState,
-    },
+    { getState: () => settingsState },
   ),
 }));
 
 const generateMock = vi.fn();
-
 const insightsState = {
   cache: {},
   loading: {},
@@ -44,26 +41,17 @@ const insightsState = {
   generate: generateMock,
   invalidate: vi.fn(),
 };
-
 vi.mock("@/stores/insights", () => ({
   useInsightsStore: Object.assign(
     (selector: (s: unknown) => unknown) => selector(insightsState),
-    {
-      getState: () => insightsState,
-    },
+    { getState: () => insightsState },
   ),
 }));
 
-vi.mock("@/lib/tauri", () => ({
-  // No AI surface left on the IPC layer — kept as an empty object so
-  // any accidental imports surface as `undefined.method` rather than a
-  // module-load error.
-  ai: {},
-}));
+vi.mock("@/lib/tauri", () => ({ ai: {} }));
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
-
 vi.mock("@/components/ui/Toast", () => ({
   useToast: () => ({
     show: vi.fn(),
@@ -73,7 +61,6 @@ vi.mock("@/components/ui/Toast", () => ({
   }),
 }));
 
-// jsdom doesn't implement <dialog> imperative methods.
 beforeEach(() => {
   if (
     typeof HTMLDialogElement !== "undefined" &&
@@ -98,7 +85,7 @@ function makeSettings(overrides: Partial<Settings["ai"]> = {}): Settings {
       lastInsightAt: null,
       ...overrides,
     },
-    ocr: { enabled: false, provider: "off" },
+    ocr: { enabled: false },
     claudeBinaryPath: null,
     ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
     privacy: { sendNotesToAi: false },
@@ -111,7 +98,6 @@ beforeEach(() => {
   generateMock.mockReset();
   toastSuccessMock.mockReset();
   toastErrorMock.mockReset();
-
   settingsState = {
     value: makeSettings(),
     status: "ready",
@@ -123,18 +109,17 @@ beforeEach(() => {
 });
 
 describe("<AISettings />", () => {
-  it("renders the disabled state by default with the test button hidden", () => {
+  it("renders the disabled state by default with the Test button hidden", () => {
     render(<AISettings />);
     const toggle = screen.getByTestId("ai-enabled-toggle") as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(screen.queryByTestId("ai-test-button")).toBeNull();
-    // Old API-key UI must not return.
-    expect(screen.queryByTestId("ai-api-key-input")).toBeNull();
-    expect(screen.queryByTestId("ai-save-key-button")).toBeNull();
+    // The provider/key UI has moved to <AiProviderSettings />.
     expect(screen.queryByTestId("ai-provider-select")).toBeNull();
+    expect(screen.queryByTestId("ai-api-key-input")).toBeNull();
   });
 
-  it("flips ai.enabled and ai.provider together when the toggle is clicked on", () => {
+  it("toggling on with provider=off bootstraps the provider to claudeCode", () => {
     render(<AISettings />);
     fireEvent.click(screen.getByTestId("ai-enabled-toggle"));
     expect(patchMock).toHaveBeenCalledWith({
@@ -142,28 +127,27 @@ describe("<AISettings />", () => {
     });
   });
 
-  it("flips ai.enabled and ai.provider together when the toggle is clicked off", () => {
-    settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
+  it("toggling on with an already-configured provider just flips enabled", () => {
+    settingsState.value = makeSettings({ enabled: false, provider: "anthropic" });
     render(<AISettings />);
     fireEvent.click(screen.getByTestId("ai-enabled-toggle"));
-    expect(patchMock).toHaveBeenCalledWith({
-      ai: { enabled: false, provider: "off" },
-    });
+    expect(patchMock).toHaveBeenCalledWith({ ai: { enabled: true } });
   });
 
-  it("shows the Test button only when AI is on AND provider is claudeCode", () => {
+  it("toggling off leaves the provider untouched", () => {
+    settingsState.value = makeSettings({ enabled: true, provider: "openai" });
+    render(<AISettings />);
+    fireEvent.click(screen.getByTestId("ai-enabled-toggle"));
+    expect(patchMock).toHaveBeenCalledWith({ ai: { enabled: false } });
+  });
+
+  it("shows the Test button when AI is enabled", () => {
     settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
     render(<AISettings />);
     expect(screen.getByTestId("ai-test-button")).toBeInTheDocument();
   });
 
-  it("hides the Test button when AI is enabled but provider is 'off' (inconsistent legacy state)", () => {
-    settingsState.value = makeSettings({ enabled: true, provider: "off" });
-    render(<AISettings />);
-    expect(screen.queryByTestId("ai-test-button")).toBeNull();
-  });
-
-  it("calls insights.generate when the Test button is clicked and surfaces the headline", async () => {
+  it("Test button generates an insight and surfaces the headline", async () => {
     settingsState.value = makeSettings({ enabled: true, provider: "claudeCode" });
     const insight: AiInsight = {
       id: "ins-1",
@@ -172,9 +156,9 @@ describe("<AISettings />", () => {
       periodStart: "2026-05-01",
       periodEnd: "2026-05-31",
       payloadJson: JSON.stringify({
-        headline: "You're doing great this month.",
+        headline: "Steady month overall.",
         body: "Income held steady.",
-        tone: "celebratory",
+        tone: "constructive",
         suggestions: [],
         flags: [],
       }),
@@ -189,7 +173,7 @@ describe("<AISettings />", () => {
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByTestId("ai-test-headline")).toHaveTextContent(
-        "You're doing great this month.",
+        "Steady month overall.",
       ),
     );
   });
@@ -200,7 +184,6 @@ describe("<AISettings />", () => {
     const content = screen.getByTestId("ai-disclosure-content");
     expect(content).toBeInTheDocument();
     expect(content.textContent).toMatch(/Period type/);
-    expect(content.textContent).toMatch(/Category breakdown/);
     expect(content.textContent).toMatch(/We NEVER send/);
     expect(content.textContent).toMatch(/Transaction titles or notes/);
   });

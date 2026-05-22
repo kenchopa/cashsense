@@ -22,7 +22,6 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   ocr: {
     enabled: false,
-    provider: "off",
   },
   claudeBinaryPath: null,
   ui: {

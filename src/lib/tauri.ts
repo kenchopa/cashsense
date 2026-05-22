@@ -151,11 +151,17 @@ export const insights = {
 };
 
 // ---------- AI ----------
-//
-// AI insights now run through the user's local Claude Code CLI (see
-// `ai/claude_code.rs`), so there's no API-key surface here anymore.
-// All AI calls go through `useInsightsStore.generate()` → the
-// `insight_generate` Tauri command.
+
+export const ai = {
+  /**
+   * Store an AI provider API key. Used by the Anthropic / OpenAI
+   * branches of the AI settings — the Claude Code branch doesn't need
+   * a key. The key is written to a chmod-0600 secrets file and is
+   * NEVER returned to the frontend; there's no getter on purpose.
+   */
+  setApiKey: (provider: "anthropic" | "openai", apiKey: string): Promise<void> =>
+    call<void>("ai_set_api_key", { provider, apiKey }),
+};
 
 // ---------- Settings ----------
 

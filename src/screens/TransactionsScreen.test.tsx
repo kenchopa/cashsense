@@ -54,7 +54,7 @@ const patchSettingsMock = vi.fn(async () => undefined);
 let settingsState: { value: Settings; patch: typeof patchSettingsMock } = {
   value: {
     ai: { enabled: false, provider: "off", lastInsightAt: null },
-    ocr: { enabled: false, provider: "off" },
+    ocr: { enabled: false },
     claudeBinaryPath: null,
     ui: { theme: "system", lastFilter: null, lastOverviewTab: "month" },
     privacy: { sendNotesToAi: false },

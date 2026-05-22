@@ -1,17 +1,10 @@
 /**
- * <AISettings /> — AI feedback section of the Settings screen.
+ * <AISettings /> — AI feedback feature flag.
  *
- * AI insights are powered by the user's locally-installed Claude Code
- * CLI — the same binary the scanner uses. There are no API keys to
- * manage; the user's existing `claude` install is the credential.
- *
- * The PRD §15 privacy contract is unchanged: only aggregated period
- * summaries leave the app. The "What we send" disclosure below lists
- * exactly what the AI sees so the user can audit it.
- *
- * The Claude Code binary path is a *shared* setting (top-level
- * `claudeBinaryPath`) configured in the Scanning section. We don't
- * duplicate the input here — we just point users at it.
+ * The provider + credentials live in `<AiProviderSettings />` above
+ * this section. Here we just gate the dashboard insight card on the
+ * `settings.ai.enabled` flag and expose the privacy disclosure + a
+ * Test button to verify the wiring without leaving Settings.
  */
 
 import { useState } from "react";
@@ -38,27 +31,27 @@ function currentMonthPeriod(): { periodStart: string; periodEnd: string } {
 
 export function AISettings() {
   const toast = useToast();
-  const settingsValue = useSettingsStore((s) => s.value);
+  const aiEnabled = useSettingsStore((s) => s.value.ai.enabled);
+  const aiProvider = useSettingsStore((s) => s.value.ai.provider);
   const patchSettings = useSettingsStore((s) => s.patch);
 
-  const aiEnabled = settingsValue.ai.enabled && settingsValue.ai.provider === "claudeCode";
   const [savingEnabled, setSavingEnabled] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testHeadline, setTestHeadline] = useState<string | null>(null);
   const [disclosureOpen, setDisclosureOpen] = useState(false);
 
+  // When flipping ON without a configured provider, default to
+  // claudeCode so the user lands on a usable state instead of "off".
   async function handleEnabledChange(e: ChangeEvent<HTMLInputElement>) {
     const next = e.target.checked;
     setSavingEnabled(true);
     try {
-      // Flip both `enabled` and `provider` together — they're really
-      // the same boolean to the user. Off → provider=off,enabled=false;
-      // on → provider=claudeCode,enabled=true.
+      const needsProviderBootstrap =
+        next && (aiProvider === "off" || aiProvider === "stub");
       await patchSettings({
-        ai: {
-          enabled: next,
-          provider: next ? "claudeCode" : "off",
-        },
+        ai: needsProviderBootstrap
+          ? { enabled: true, provider: "claudeCode" }
+          : { enabled: next },
       });
       toast.success(next ? "AI feedback enabled." : "AI feedback disabled.");
     } catch (err) {
@@ -95,7 +88,7 @@ export function AISettings() {
         }
       } else {
         toast.error(
-          "Couldn't generate an insight. Check that Claude Code is installed and that the binary path in Scanning is correct.",
+          "Couldn't generate an insight. Check the AI provider section above.",
         );
       }
     } finally {
@@ -112,15 +105,10 @@ export function AISettings() {
       <header className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold">AI feedback</h2>
         <p className="text-sm text-[var(--fg-muted)]">
-          When enabled, Cashsense uses your local Claude Code CLI to
-          generate short, friendly feedback about each period — no extra
-          API keys or subscriptions. Only aggregated period summaries
-          leave the app (never individual transactions or notes).
-        </p>
-        <p className="text-xs text-[var(--fg-muted)]">
-          The Claude Code binary is shared with Scanning. If
-          auto-discovery isn&rsquo;t finding it, set the path in the
-          Scanning section.
+          Get a short, friendly summary of each period on the dashboard.
+          Uses the provider configured above. Only aggregated period
+          summaries leave the app — see the disclosure for the exact
+          list.
         </p>
       </header>
 
@@ -129,7 +117,7 @@ export function AISettings() {
           <span className="font-medium">Enable AI feedback</span>
           <span className="text-xs text-[var(--fg-muted)]">
             {aiEnabled
-              ? "Insights run through your local Claude Code install."
+              ? "Insights appear on the dashboard for each period you view."
               : "Off — the dashboard insight card stays empty."}
           </span>
         </span>
@@ -180,11 +168,11 @@ export function AISettings() {
         open={disclosureOpen}
         onOpenChange={setDisclosureOpen}
         title="What we send"
-        description="The exact list of fields shipped to Claude Code when AI is enabled."
+        description="The exact list of fields shipped to the AI provider for insights."
       >
         <div data-testid="ai-disclosure-content" className="flex flex-col gap-3 text-sm">
           <p>
-            When AI is enabled, Cashsense sends ONLY the following
+            When AI feedback is enabled, Cashsense sends ONLY the following
             aggregates for the period you&rsquo;re viewing:
           </p>
           <ul className="list-disc pl-5">
@@ -204,7 +192,7 @@ export function AISettings() {
               costs in the next 30 days.
             </li>
           </ul>
-          <p className="font-medium">We NEVER send:</p>
+          <p className="font-medium">We NEVER send (for AI feedback):</p>
           <ul className="list-disc pl-5">
             <li>Individual transactions.</li>
             <li>Transaction titles or notes.</li>
@@ -213,11 +201,14 @@ export function AISettings() {
             <li>Attachments or receipt images.</li>
           </ul>
           <p className="text-xs text-[var(--fg-muted)]">
-            PRD &sect;15: only aggregates leave the app. This list is
-            enforced both by the type system and by a unit test that
-            checks the serialised request never contains a sentinel raw
-            value. Switching to the local Claude Code CLI does not
-            change this contract &mdash; only the transport.
+            (Scanning is a different pipeline — it does send the image
+            you choose, that&rsquo;s the point. AI feedback never does.)
+          </p>
+          <p className="text-xs text-[var(--fg-muted)]">
+            PRD &sect;15: only aggregates leave the app for insights.
+            This list is enforced both by the type system and by a unit
+            test that checks the serialised request never contains a
+            sentinel raw value.
           </p>
         </div>
       </Sheet>

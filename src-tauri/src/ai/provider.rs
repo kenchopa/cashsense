@@ -36,13 +36,16 @@ use crate::repo;
 
 const SECRETS_FILENAME: &str = "ai.json";
 
+fn secrets_path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join(SECRETS_FILENAME)
+}
+
 fn secrets_path(app: &AppHandle) -> Result<PathBuf, AiError> {
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| AiError::Internal(format!("app data dir: {e}")))?
-        .join("secrets");
-    Ok(dir.join(SECRETS_FILENAME))
+        .map_err(|e| AiError::Internal(format!("app data dir: {e}")))?;
+    Ok(secrets_path_in(&dir))
 }
 
 async fn ensure_dir(path: &Path) -> Result<(), AiError> {
@@ -54,9 +57,8 @@ async fn ensure_dir(path: &Path) -> Result<(), AiError> {
     Ok(())
 }
 
-async fn load_keys(app: &AppHandle) -> Result<BTreeMap<String, String>, AiError> {
-    let path = secrets_path(app)?;
-    match tokio::fs::read(&path).await {
+async fn load_keys_at(path: &Path) -> Result<BTreeMap<String, String>, AiError> {
+    match tokio::fs::read(path).await {
         Ok(bytes) => {
             let v: Value = serde_json::from_slice(&bytes)
                 .map_err(|e| AiError::Internal(format!("secrets file is not JSON: {e}")))?;
@@ -75,12 +77,14 @@ async fn load_keys(app: &AppHandle) -> Result<BTreeMap<String, String>, AiError>
     }
 }
 
-async fn write_keys(app: &AppHandle, keys: &BTreeMap<String, String>) -> Result<(), AiError> {
-    let path = secrets_path(app)?;
-    ensure_dir(&path).await?;
+async fn write_keys_at(
+    path: &Path,
+    keys: &BTreeMap<String, String>,
+) -> Result<(), AiError> {
+    ensure_dir(path).await?;
     let payload = serde_json::to_vec_pretty(keys)
         .map_err(|e| AiError::Internal(format!("serialise secrets: {e}")))?;
-    tokio::fs::write(&path, &payload)
+    tokio::fs::write(path, &payload)
         .await
         .map_err(|e| AiError::Internal(format!("write secrets: {e}")))?;
 
@@ -88,15 +92,18 @@ async fn write_keys(app: &AppHandle, keys: &BTreeMap<String, String>) -> Result<
     {
         use std::os::unix::fs::PermissionsExt;
         let perms = std::fs::Permissions::from_mode(0o600);
-        if let Err(e) = std::fs::set_permissions(&path, perms) {
+        if let Err(e) = std::fs::set_permissions(path, perms) {
             return Err(AiError::Internal(format!("chmod secrets: {e}")));
         }
     }
     Ok(())
 }
 
-pub async fn set_api_key(
-    app: &AppHandle,
+/// Path-based variant of [`set_api_key`]. The HTTP / Docker server
+/// calls this directly since it builds a data_dir from configuration
+/// rather than a Tauri `AppHandle`.
+pub async fn set_api_key_at(
+    data_dir: &Path,
     provider: &str,
     api_key: &str,
 ) -> Result<(), AiError> {
@@ -106,18 +113,46 @@ pub async fn set_api_key(
     if api_key.is_empty() {
         return Err(AiError::NotConfigured("api key is empty".into()));
     }
-    let mut keys = load_keys(app).await?;
+    let path = secrets_path_in(data_dir);
+    let mut keys = load_keys_at(&path).await?;
     keys.insert(provider.to_string(), api_key.to_string());
-    write_keys(app, &keys).await
+    write_keys_at(&path, &keys).await
+}
+
+/// Path-based variant of [`get_api_key`].
+pub async fn get_api_key_at(
+    data_dir: &Path,
+    provider: &str,
+) -> Result<Option<String>, AiError> {
+    let path = secrets_path_in(data_dir);
+    Ok(load_keys_at(&path).await?.get(provider).cloned())
+}
+
+pub async fn set_api_key(
+    app: &AppHandle,
+    provider: &str,
+    api_key: &str,
+) -> Result<(), AiError> {
+    let path = secrets_path(app)?;
+    let data_dir = path
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| AiError::Internal("invalid secrets path".into()))?;
+    set_api_key_at(data_dir, provider, api_key).await
 }
 
 pub async fn get_api_key(app: &AppHandle, provider: &str) -> Result<Option<String>, AiError> {
-    Ok(load_keys(app).await?.get(provider).cloned())
+    let path = secrets_path(app)?;
+    let data_dir = path
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| AiError::Internal("invalid secrets path".into()))?;
+    get_api_key_at(data_dir, provider).await
 }
 
 /// Look up the AI provider + enabled flag from `users.settings_json`.
-async fn read_settings(db: &State<'_, Db>) -> Result<(String, bool), AiError> {
-    let user = repo::users::get_by_id(db.pool(), LOCAL_USER_ID)
+async fn read_settings_from_pool(pool: &sqlx::SqlitePool) -> Result<(String, bool), AiError> {
+    let user = repo::users::get_by_id(pool, LOCAL_USER_ID)
         .await
         .map_err(|e| AiError::Internal(format!("read user: {e}")))?;
     if user.settings_json.trim().is_empty() {
@@ -136,18 +171,20 @@ async fn read_settings(db: &State<'_, Db>) -> Result<(String, bool), AiError> {
     Ok((provider, enabled))
 }
 
-async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, AiError> {
-    let user = repo::users::get_by_id(db.pool(), LOCAL_USER_ID)
+async fn read_settings(db: &State<'_, Db>) -> Result<(String, bool), AiError> {
+    read_settings_from_pool(db.pool()).await
+}
+
+async fn read_claude_binary_path_from_pool(
+    pool: &sqlx::SqlitePool,
+) -> Result<Option<PathBuf>, AiError> {
+    let user = repo::users::get_by_id(pool, LOCAL_USER_ID)
         .await
         .map_err(|e| AiError::Internal(format!("read user: {e}")))?;
     if user.settings_json.trim().is_empty() {
         return Ok(None);
     }
     let v: Value = serde_json::from_str(&user.settings_json).unwrap_or(Value::Null);
-    // Top-level `claudeBinaryPath` is the current location; the legacy
-    // `/ocr/claudeBinaryPath` is migrated to it on read. We still
-    // check the legacy slot as a final fallback so a settings_set call
-    // that hasn't run yet doesn't break things on first launch.
     let path = v
         .pointer("/claudeBinaryPath")
         .and_then(|x| x.as_str())
@@ -155,6 +192,10 @@ async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, 
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
     Ok(path)
+}
+
+async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, AiError> {
+    read_claude_binary_path_from_pool(db.pool()).await
 }
 
 /// Resolve the active AI provider.
@@ -167,6 +208,44 @@ async fn read_claude_binary_path(db: &State<'_, Db>) -> Result<Option<PathBuf>, 
 ///     UI flow still works end-to-end.
 ///   - `stub` → [`StubProvider`].
 ///   - any other value → `NotConfigured`.
+/// Path + pool variant of [`current_provider`], usable from the HTTP
+/// server binary (which doesn't have a Tauri `AppHandle`).
+pub async fn current_provider_at(
+    data_dir: &Path,
+    pool: &sqlx::SqlitePool,
+) -> Result<Box<dyn InsightProvider>, AiError> {
+    let (provider, enabled) = read_settings_from_pool(pool).await?;
+    if !enabled {
+        return Err(AiError::NotConfigured(
+            "AI is off — enable it in Settings.".into(),
+        ));
+    }
+    match provider.as_str() {
+        "claudeCode" => {
+            let binary = read_claude_binary_path_from_pool(pool).await?;
+            Ok(Box::new(ClaudeCodeInsightProvider::new(binary)))
+        }
+        "anthropic" => {
+            let key = get_api_key_at(data_dir, "anthropic").await?;
+            match key {
+                Some(k) if !k.is_empty() => Ok(Box::new(AnthropicProvider::new(k))),
+                _ => Ok(Box::new(StubProvider)),
+            }
+        }
+        "openai" => {
+            let key = get_api_key_at(data_dir, "openai").await?;
+            match key {
+                Some(k) if !k.is_empty() => Ok(Box::new(OpenAiProvider::new(k))),
+                _ => Ok(Box::new(StubProvider)),
+            }
+        }
+        "stub" => Ok(Box::new(StubProvider)),
+        other => Err(AiError::NotConfigured(format!(
+            "unknown AI provider '{other}'"
+        ))),
+    }
+}
+
 pub async fn current_provider(
     app: &AppHandle,
     db: &State<'_, Db>,

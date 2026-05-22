@@ -22,9 +22,8 @@
 
 import { useEffect, useId, useMemo, useState } from "react";
 import type { ChangeEvent, FormEvent, ReactNode } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-
 import { attachments } from "@/lib/tauri";
+import { pickFile } from "@/lib/file-picker";
 import { isRpcError } from "@/lib/rpc-error";
 import type {
   Category,
@@ -53,15 +52,6 @@ const PAYMENT_METHOD_SUGGESTIONS = [
   "Bank transfer",
   "Other",
 ] as const;
-
-const ALLOWED_ATTACHMENT_EXTENSIONS = [
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-  "pdf",
-  "heic",
-];
 
 export interface TransactionFormProps {
   /** Edit existing transaction; omit for a fresh create. */
@@ -266,30 +256,18 @@ export function TransactionForm({
     if (attachmentBusy) return;
     setAttachmentBusy(true);
     try {
-      const picked = await openDialog({
-        multiple: false,
-        directory: false,
-        filters: [
-          {
-            name: "Receipt or document",
-            extensions: ALLOWED_ATTACHMENT_EXTENSIONS,
-          },
-        ],
-      });
-      if (typeof picked !== "string") {
-        return;
-      }
-      const result = await attachments.readPickedFile(picked);
-      const ext = picked.split(".").pop()?.toLowerCase() ?? "";
+      const picked = await pickFile();
+      if (!picked) return;
+      const ext = picked.filename.split(".").pop()?.toLowerCase() ?? "";
       const saved = await attachments.save({
-        base64: result.bytesBase64,
-        mimeType: result.mimeType,
+        base64: picked.base64,
+        mimeType: picked.mimeType,
         fileExtension: ext || null,
       });
       setState((s) => ({
         ...s,
         attachmentId: saved.id,
-        attachmentName: picked.split(/[/\\]/).pop() ?? "attachment",
+        attachmentName: picked.filename,
       }));
       toast.success("Attachment added.");
     } catch (err) {

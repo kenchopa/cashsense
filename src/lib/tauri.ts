@@ -12,6 +12,66 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { RpcError, type RpcErrorPayload } from "./rpc-error";
+
+function toRpcErrorPayload(value: unknown): RpcErrorPayload {
+  if (value && typeof value === "object" && "kind" in (value as object)) {
+    const v = value as { kind: string; detail?: string };
+    switch (v.kind) {
+      case "notFound":
+        return { kind: "notFound" };
+      case "validation":
+        return { kind: "validation", detail: v.detail ?? "" };
+      case "conflict":
+        return { kind: "conflict", detail: v.detail ?? "" };
+      case "notConfigured":
+        return { kind: "notConfigured", detail: v.detail ?? "" };
+      default:
+        return { kind: "internal", detail: v.detail ?? v.kind };
+    }
+  }
+  return { kind: "internal", detail: String(value) };
+}
+
+/**
+ * Detect whether we're running inside the Tauri desktop shell or in a
+ * regular browser (the Docker / web deployment path). When `false` we
+ * route IPC calls through HTTP to the bundled `cashsense-server`.
+ */
+function isTauriRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  // `window.__TAURI_INTERNALS__` is set by Tauri v2's pre-load script.
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  return Boolean(w.__TAURI_INTERNALS__);
+}
+
+const RUNTIME_IS_TAURI = isTauriRuntime();
+
+/**
+ * Browser-side fallback: POST the args body to `/api/<command>`. The
+ * server's `dispatch` handler in `src-tauri/src/bin/server.rs` matches
+ * on the command name and returns JSON. Errors land here as `RpcError`
+ * with the same `kind`/`detail` shape Tauri rejections use.
+ */
+async function callHttp<TResult>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<TResult> {
+  const response = await fetch(`/api/${command}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(args ?? {}),
+  });
+  // Successful responses always have a JSON body (possibly `null` for
+  // unit returns); errors are RpcError-shaped { kind, detail? }.
+  const text = await response.text();
+  const data = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+  if (!response.ok) {
+    throw new RpcError(toRpcErrorPayload(data ?? { kind: "internal", detail: `HTTP ${response.status}` }));
+  }
+  return data as TResult;
+}
+
 import type {
   AiInsight,
   Attachment,
@@ -53,6 +113,9 @@ async function call<TResult>(
   command: string,
   args?: Record<string, unknown>,
 ): Promise<TResult> {
+  if (!RUNTIME_IS_TAURI) {
+    return callHttp<TResult>(command, args);
+  }
   try {
     return (await invoke(command, args)) as TResult;
   } catch (err) {

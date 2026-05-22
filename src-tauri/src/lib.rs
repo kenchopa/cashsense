@@ -17,13 +17,24 @@ pub mod repo;
 pub mod rpc_error;
 pub mod scan;
 
+#[cfg(feature = "desktop")]
 use db::Db;
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
+/// Tauri desktop entry point.
+///
+/// Compiled only when the `desktop` feature is on (the default). The
+/// `cashsense-server` binary builds with `--no-default-features
+/// --features server`, which skips this function entirely — that way
+/// the server doesn't pull in `tauri-plugin-dialog` (Linux GTK) or
+/// trigger the capability validation that references `dialog:default`.
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default();
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         // AI supports three providers: the local Claude Code CLI
         // (no key), Anthropic Messages API, and OpenAI Chat
         // Completions. API keys for the HTTP providers live in

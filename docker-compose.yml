@@ -1,0 +1,32 @@
+# Cashsense — Docker Compose setup.
+#
+# Single service, one-command start. Data lives in a named volume so
+# nothing is lost between restarts / image rebuilds. Open
+# http://localhost:1420 in your browser after `docker compose up`.
+
+services:
+  cashsense:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cashsense:local
+    container_name: cashsense
+    ports:
+      - "1420:1420"
+    volumes:
+      - cashsense_data:/data
+    restart: unless-stopped
+    # First start materialises the SQLite schema + seed data. Should
+    # finish in a few seconds; the healthcheck below confirms.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget -q -O- http://127.0.0.1:1420/api/health || exit 1"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  cashsense_data:
+    name: cashsense_data

@@ -1,0 +1,28 @@
+# Skip everything by default; whitelist what's actually needed.
+**
+
+# Frontend sources + config
+!package.json
+!pnpm-lock.yaml
+!index.html
+!vite.config.ts
+!postcss.config.js
+!tailwind.config.ts
+!tsconfig.json
+!tsconfig.node.json
+!eslint.config.js
+!src
+
+# Backend sources (Cargo workspace lives under src-tauri/)
+!src-tauri
+
+# Explicitly drop build artefacts the whitelist might re-add
+src-tauri/target
+src-tauri/gen
+node_modules
+dist
+.env
+.env.*
+.git
+.github
+**/.DS_Store

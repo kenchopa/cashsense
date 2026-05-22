@@ -15,7 +15,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+# Optional — only pulled in when the `desktop` feature is enabled. The
+# `cashsense-server` binary skips it, which drops the transitive GTK
+# runtime dependency the file dialog needs.
+tauri-plugin-dialog = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -29,11 +32,34 @@ async-trait = "0.1"
 # `rustls-tls` to avoid OpenSSL linking issues across macOS / iOS / Android.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 tempfile = "3"
+# HTTP server for the Docker / browser deployment path. Optional —
+# pulled in only when the `server` binary is built.
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"], optional = true }
+tower = { version = "0.5", optional = true }
+tower-http = { version = "0.6", default-features = false, features = ["fs", "cors", "trace"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"], optional = true }
+mime_guess = { version = "2", optional = true }
+
+[[bin]]
+name = "cashsense"
+path = "src/main.rs"
+
+[[bin]]
+name = "cashsense-server"
+path = "src/bin/server.rs"
+required-features = ["server"]
 
 [dev-dependencies]
 
 [features]
-# By default Tauri runs in production mode
-# When `tauri dev` runs it is executed with `cargo run --no-default-features` if `devPath` is an URL
-default = ["custom-protocol"]
+# By default Tauri runs in production mode for the desktop installer
+# path. `desktop` pulls in tauri-plugin-dialog (GTK on Linux); the
+# server build skips both via `cargo build --no-default-features
+# --features server`.
+default = ["custom-protocol", "desktop"]
 custom-protocol = ["tauri/custom-protocol"]
+desktop = ["dep:tauri-plugin-dialog"]
+# Enables the standalone HTTP server binary used by the Docker
+# deployment path.
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:tracing", "dep:tracing-subscriber", "dep:mime_guess"]

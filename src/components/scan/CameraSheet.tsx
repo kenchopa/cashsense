@@ -16,14 +16,11 @@
  */
 
 import { useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-import { attachments } from "@/lib/tauri";
+import { pickFile } from "@/lib/file-picker";
 import { useScanStore } from "@/stores/scan";
 import { useToast } from "@/components/ui/Toast";
 import { isRpcError } from "@/lib/rpc-error";
-
-const ALLOWED_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "pdf", "heic"];
 
 export interface CameraSheetProps {
   disabled?: boolean;
@@ -38,24 +35,12 @@ export function CameraSheet({ disabled = false }: CameraSheetProps) {
     if (busy || disabled) return;
     setBusy(true);
     try {
-      const picked = await openDialog({
-        multiple: false,
-        directory: false,
-        filters: [
-          {
-            name: "Receipt / document",
-            extensions: ALLOWED_EXTENSIONS,
-          },
-        ],
-      });
-      if (typeof picked !== "string") return; // user cancelled
-
-      const result = await attachments.readPickedFile(picked);
-      const filename = picked.split(/[/\\]/).pop() ?? "scan";
+      const picked = await pickFile();
+      if (!picked) return;
       setImage({
-        base64: result.bytesBase64,
-        mimeType: result.mimeType,
-        filename,
+        base64: picked.base64,
+        mimeType: picked.mimeType,
+        filename: picked.filename ?? "scan",
       });
     } catch (err) {
       if (isRpcError(err)) {

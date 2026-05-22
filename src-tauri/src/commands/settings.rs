@@ -147,9 +147,10 @@ pub struct SettingsPatch {
     pub patch: Value,
 }
 
-#[tauri::command]
-pub async fn settings_get(db: State<'_, Db>) -> RpcResult<Value> {
-    let user = repo::users::get_by_id(db.pool(), LOCAL_USER_ID).await?;
+/// Pool-only variant of [`settings_get`] — shared with the HTTP
+/// server which doesn't have a Tauri `State<Db>`.
+pub async fn settings_get_value(pool: &sqlx::SqlitePool) -> RpcResult<Value> {
+    let user = repo::users::get_by_id(pool, LOCAL_USER_ID).await?;
     let mut merged = default_settings();
     if !user.settings_json.trim().is_empty() {
         let stored: Value = serde_json::from_str(&user.settings_json)
@@ -162,14 +163,14 @@ pub async fn settings_get(db: State<'_, Db>) -> RpcResult<Value> {
     Ok(merged)
 }
 
-#[tauri::command]
-pub async fn settings_set(db: State<'_, Db>, patch: Value) -> RpcResult<Value> {
+/// Pool-only variant of [`settings_set`].
+pub async fn settings_set_value(pool: &sqlx::SqlitePool, patch: Value) -> RpcResult<Value> {
     if !patch.is_object() {
         return Err(RpcError::Validation(
             "settings patch must be a JSON object".into(),
         ));
     }
-    let user = repo::users::get_by_id(db.pool(), LOCAL_USER_ID).await?;
+    let user = repo::users::get_by_id(pool, LOCAL_USER_ID).await?;
     let mut current: Value = if user.settings_json.trim().is_empty() {
         Value::Object(Map::new())
     } else {
@@ -178,8 +179,18 @@ pub async fn settings_set(db: State<'_, Db>, patch: Value) -> RpcResult<Value> {
     deep_merge(&mut current, patch);
     enforce_privacy_invariants(&mut current);
     let serialised = serde_json::to_string(&current)?;
-    repo::users::update_settings_json(db.pool(), LOCAL_USER_ID, &serialised).await?;
-    settings_get(db).await
+    repo::users::update_settings_json(pool, LOCAL_USER_ID, &serialised).await?;
+    settings_get_value(pool).await
+}
+
+#[tauri::command]
+pub async fn settings_get(db: State<'_, Db>) -> RpcResult<Value> {
+    settings_get_value(db.pool()).await
+}
+
+#[tauri::command]
+pub async fn settings_set(db: State<'_, Db>, patch: Value) -> RpcResult<Value> {
+    settings_set_value(db.pool(), patch).await
 }
 
 #[cfg(test)]

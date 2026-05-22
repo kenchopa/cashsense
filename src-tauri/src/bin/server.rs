@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::{
-    extract::{Path as AxumPath, State as AxumState},
+    extract::{DefaultBodyLimit, Path as AxumPath, State as AxumState},
     http::{header, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
@@ -103,9 +103,14 @@ async fn main() -> anyhow::Result<()> {
         data_dir: Arc::new(data_dir),
     };
 
+    // 20 MiB cap. Receipt/income photos go through `attachment_save`
+    // as base64 in a JSON body — a 10 MiB photo inflates to ~13 MiB
+    // after encoding. Axum's default of 2 MiB would silently reject
+    // them with HTTP 413, hence the bump.
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/:command", post(dispatch))
+        .layer(DefaultBodyLimit::max(20 * 1024 * 1024))
         .fallback_service(ServeDir::new(&dist_dir).append_index_html_on_directories(true))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())

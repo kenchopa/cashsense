@@ -58,26 +58,30 @@ async function pickFileBrowser(): Promise<PickedFile | null> {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ALLOWED_EXTENSIONS.map((ext) => `.${ext}`).join(",");
-    input.style.display = "none";
+    // Off-screen rather than `display: none` — some browsers refuse to
+    // open a dialog for a fully-hidden input.
+    input.style.position = "fixed";
+    input.style.left = "-9999px";
+    input.style.opacity = "0";
     document.body.appendChild(input);
+
     let settled = false;
     const cleanup = () => {
       if (input.parentNode) input.parentNode.removeChild(input);
     };
-    // When the input loses focus and no file was picked, treat as cancel.
-    // `window.focus` fires after the picker closes; give the change
-    // event a microtask to settle first.
-    const handleCancel = () => {
-      setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(null);
-      }, 250);
-    };
-    window.addEventListener("focus", handleCancel, { once: true });
 
-    input.onchange = () => {
+    // Modern Chrome / Firefox / Safari fire a native `cancel` event
+    // when the user dismisses the file dialog. This is the right
+    // signal — `window.focus` is unreliable (it can fire before the
+    // change event, racing the file selection).
+    input.addEventListener("cancel", () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(null);
+    });
+
+    input.addEventListener("change", () => {
       const file = input.files?.[0];
       if (!file) {
         if (settled) return;
@@ -108,7 +112,8 @@ async function pickFileBrowser(): Promise<PickedFile | null> {
         });
       };
       reader.readAsDataURL(file);
-    };
+    });
+
     input.click();
   });
 }
